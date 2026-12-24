@@ -1,5 +1,5 @@
 /* CPA 풀이 PWA 서비스 워커 — 앱 껍데기·CDN 라이브러리만 캐시하고 AI API는 절대 캐시하지 않는다 */
-const VERSION = 'cpa-study-v1.1.0';
+const VERSION = 'v1.1.0'; // 캐시 이름은 'cpa-study-v1.1.0'
 const CACHE = 'cpa-study-' + VERSION;
 const SHELL = [
   './',
