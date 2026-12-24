@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5">
 <title>CPA 풀이 · 문제 사진 AI 채팅</title>
 <meta name="description" content="CPA 문제 사진을 찍어 올리면 풀이와 계산식을 바로 풀어주는 초경량 AI 채팅 앱">
-<meta name="theme-color" content="#f7f6ff">
+<meta name="theme-color" id="metaTheme" content="#f7f6ff">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -14,19 +14,34 @@
 <link rel="apple-touch-icon" href="./icon-180.png">
 <link rel="icon" href="./icon-192.png">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<script>
+/* 첫 화면 깜빡임 방지: 저장된 테마·글자 크기를 그리기 전에 적용 */
+(function () {
+  try {
+    var s = JSON.parse(localStorage.getItem('cpaStudy.settings.v1') || '{}') || {};
+    var t = s.theme || 'light';
+    var dark = t === 'dark' || (t === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-font', s.fontSize || 'normal');
+    var m = document.getElementById('metaTheme');
+    if (m) m.setAttribute('content', dark ? '#12131e' : '#f7f6ff');
+  } catch (e) { document.documentElement.setAttribute('data-theme', 'light'); document.documentElement.setAttribute('data-font', 'normal'); }
+})();
+</script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
-<link rel="stylesheet" href="./styles.css?v=1.1.0">
+<link rel="stylesheet" href="./styles.css?v=1.2.0">
 </head>
 <body>
 <div class="app" id="app">
 
   <header class="topbar">
-    <button class="icon-btn" id="btnMenu" title="대화 목록" aria-label="대화 목록">
+    <button class="icon-btn menu-btn" id="btnMenu" title="대화 목록" aria-label="대화 목록">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+      <span class="menu-badge" id="reviewBadge" hidden>0</span>
     </button>
     <div class="title-wrap">
       <h1 id="chatTitle">CPA 풀이</h1>
-      <span class="sub" id="chatMeta">문제 사진 · 수식 · AI 채팅</span>
+      <button class="sub" id="chatMeta" type="button" title="탭하면 오늘·이번 달 비용과 예산을 볼 수 있어" aria-label="비용 대시보드">gpt-6.2-sol</button>
     </div>
     <button class="icon-btn" id="btnNew" title="새 대화" aria-label="새 대화">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
@@ -57,6 +72,26 @@
     </label>
   </section>
 
+  <section class="modebar" aria-label="풀이 모드와 도구">
+    <div class="mode-chips" id="modeChips">
+      <button class="mode-chip" type="button" data-mode="grade" aria-pressed="false" title="내 풀이를 붙여넣으면 틀린 줄·누락 조건·정답만 짚어줘">🎯 내 풀이 채점</button>
+      <button class="mode-chip" type="button" data-mode="hint" aria-pressed="false" title="정답·최종 숫자 없이 첫 줄 식과 핵심 조건만 힌트로">💡 힌트만</button>
+    </div>
+    <button class="tool-icon" id="btnTimer" type="button" title="풀이 타이머" aria-label="풀이 타이머">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.4 1.6M9.5 2.5h5"/></svg>
+      <span id="timerMini">00:00</span>
+    </button>
+    <button class="tool-icon" id="btnCalc" type="button" title="계산기 · 재무계산" aria-label="계산기">🧮</button>
+    <button class="tool-icon" id="btnCheat" type="button" title="공식·기준서" aria-label="공식·기준서">📌</button>
+  </section>
+
+  <section class="timerbar" id="timerBar" hidden aria-label="풀이 타이머">
+    <span class="timer-clock" id="timerClock">00:00</span>
+    <span class="timer-label">풀이 시간</span>
+    <button class="btn small primary" id="timerToggle" type="button">시작</button>
+    <button class="btn small ghost" id="timerReset" type="button">초기화</button>
+  </section>
+
   <main class="chat" id="chatScroll">
     <section class="welcome" id="welcome" hidden>
       <img class="welcome-icon" src="./icon-192.png" alt="">
@@ -85,14 +120,18 @@
   <footer class="composer">
     <div class="attach-row" id="attachRow" hidden></div>
     <div class="composer-inner">
-      <button class="icon-btn round" id="btnCamera" title="카메라 촬영" aria-label="카메라 촬영">
+      <button class="icon-btn round" id="btnMic" type="button" title="음성 질문" aria-label="음성 질문">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg>
+      </button>
+      <label class="icon-btn round" id="btnCamera" for="cameraInput" role="button" tabindex="0" title="카메라 촬영" aria-label="카메라 촬영">
         <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.7l1.2-2h5.2l1.2 2h1.7A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.4" r="3.3"/></svg>
-      </button>
-      <button class="icon-btn round" id="btnPhoto" title="갤러리 선택" aria-label="갤러리 선택">
+      </label>
+      <label class="icon-btn round" id="btnPhoto" for="fileInput" role="button" tabindex="0" title="갤러리 선택" aria-label="갤러리 선택">
         <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.6"/><circle cx="9" cy="10" r="1.5"/><path d="M4.5 17l4.6-4 3.2 2.7 2.7-2.2 4.5 3.7"/></svg>
-      </button>
-      <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
-      <input type="file" id="fileInput" accept="image/*" multiple hidden>
+      </label>
+      <!-- file input은 display:none/hidden 대신 화면 밖 visually-hidden으로 둔다 (Android WebAPK에서 label 탭이 확실히 먹히도록) -->
+      <input type="file" id="cameraInput" class="vh-input" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+      <input type="file" id="fileInput" class="vh-input" accept="image/*" multiple tabindex="-1" aria-hidden="true">
       <textarea id="input" rows="1" placeholder="문제 사진을 찍거나 질문을 입력해…" enterkeyhint="enter" autocomplete="off"></textarea>
       <button class="send-btn" id="btnSend" title="보내기" aria-label="보내기" disabled>
         <svg class="ico-send" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
@@ -107,14 +146,26 @@
   <div class="drawer-backdrop" data-close="drawer"></div>
   <aside class="drawer-panel" role="dialog" aria-label="대화 목록">
     <div class="drawer-head">
-      <b>대화</b>
+      <b>CPA 풀이</b>
       <button class="icon-btn" data-close="drawer" aria-label="닫기">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
+    <div class="drawer-search">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <input id="drawerSearch" type="text" placeholder="대화·북마크 검색" autocomplete="off" enterkeyhint="search" aria-label="대화·북마크 검색">
+      <button id="drawerSearchClear" type="button" aria-label="검색어 지우기" hidden>✕</button>
+    </div>
     <div class="drawer-tabs" role="tablist" aria-label="드로어 보기">
       <button class="dtab active" data-dtab="chats" role="tab" aria-selected="true">대화 목록</button>
       <button class="dtab" data-dtab="bookmarks" role="tab" aria-selected="false">⭐ 북마크<span id="bmCount"></span></button>
+    </div>
+    <div class="drawer-tools" aria-label="학습 도구">
+      <button class="dtool" id="dtoolCalc" type="button"><span>🧮</span>계산기</button>
+      <button class="dtool" id="dtoolCheat" type="button"><span>📌</span>공식집</button>
+      <button class="dtool" id="dtoolFlash" type="button"><span>🃏</span>플래시카드</button>
+      <button class="dtool" id="dtoolTimer" type="button"><span>⏱</span>타이머</button>
+      <button class="dtool" id="dtoolExport" type="button"><span>📤</span>내보내기</button>
     </div>
     <button class="btn primary wide" id="drawerNew">＋ 새 대화</button>
     <div class="chat-list" id="chatList"></div>
@@ -124,7 +175,9 @@
         <button class="bm-filter" data-bmfilter="calc">계산 3과목</button>
         <button class="bm-filter" data-bmfilter="audit">회계감사</button>
         <button class="bm-filter" data-bmfilter="free">자유 질문</button>
+        <button class="bm-filter due" id="bmDueChip" type="button">⏰ 오늘 복습 <span id="bmDueCount">0</span></button>
       </div>
+      <div class="bm-tagfilters" id="bmTagFilters" hidden></div>
       <div class="chat-list" id="bmList"></div>
     </div>
     <div class="drawer-foot">
@@ -144,6 +197,31 @@
       </button>
     </div>
     <div class="sheet-body">
+
+      <div class="field">
+        <label>화면</label>
+        <div class="setting-row">
+          <span class="setting-name">테마</span>
+          <div class="mini-seg" id="themeSeg" role="group" aria-label="테마">
+            <button type="button" data-theme="light">라이트</button>
+            <button type="button" data-theme="dark">다크</button>
+            <button type="button" data-theme="system">시스템</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-name">글자 크기</span>
+          <div class="mini-seg" id="fontSeg" role="group" aria-label="글자 크기">
+            <button type="button" data-font="small">작게</button>
+            <button type="button" data-font="normal">보통</button>
+            <button type="button" data-font="large">크게</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>이번 달 사용 비용</label>
+        <div id="setCostBox"></div>
+      </div>
 
       <div class="field">
         <label for="setKey">OpenLux API 키</label>
@@ -195,6 +273,17 @@
       </div>
 
       <div class="field">
+        <label>데이터 백업 · 복원</label>
+        <label class="check-row"><input type="checkbox" id="backupIncludeKey"><span>API 키도 함께 백업</span></label>
+        <p class="hint">기본은 API 키를 빼고 저장해. 키가 든 파일은 남에게 절대 주지 마.</p>
+        <div class="row-btns">
+          <button class="btn ghost small" id="btnBackup" type="button">⬇ 데이터 백업 (JSON)</button>
+          <button class="btn ghost small" id="btnRestore" type="button">⬆ 복원 (JSON)</button>
+          <input type="file" id="restoreInput" class="vh-input" accept="application/json,.json" tabindex="-1" aria-hidden="true">
+        </div>
+      </div>
+
+      <div class="field">
         <button class="btn ghost" id="btnInstall" type="button" hidden>📲 홈 화면에 추가 (앱 설치)</button>
       </div>
 
@@ -203,7 +292,7 @@
       </div>
 
       <p class="about">
-        CPA 풀이 v1.1 · 최근 16개 메시지까지 문맥으로 보내.<br>
+        CPA 풀이 v1.2 · 최근 16개 메시지까지 문맥으로 보내.<br>
         예상 비용은 오픈럭스 최저 공개 단가(2026-12-23 기준)로 계산한 추정치야. 캐시 토큰은 입력가 10%로 계산.
       </p>
     </div>
@@ -228,6 +317,124 @@
   </div>
 </div>
 
+<!-- 비용 대시보드 팝오버 -->
+<div class="cost-pop" id="costPopover" hidden role="dialog" aria-label="비용 대시보드">
+  <div class="cost-pop-head">
+    <b>오늘 · 이번 달 비용</b>
+    <button class="icon-btn small" id="costPopClose" type="button" aria-label="닫기">✕</button>
+  </div>
+  <div id="costPopBody"></div>
+</div>
+
+<!-- 계산기 -->
+<div class="modal" id="calcModal" hidden>
+  <div class="modal-backdrop" data-close="calc"></div>
+  <div class="sheet calc-sheet" role="dialog" aria-label="계산기">
+    <div class="sheet-head">
+      <b>🧮 계산기</b>
+      <button class="icon-btn" data-close="calc" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="calc-body">
+      <div class="calc-display">
+        <span class="calc-mem" id="calcMem" hidden>M</span>
+        <input class="calc-expr" id="calcExpr" type="text" inputmode="text" placeholder="식 입력 (예: 1000×(1+0.05)^3)" autocomplete="off" spellcheck="false" aria-label="계산식">
+        <div class="calc-result" id="calcResult">0</div>
+      </div>
+      <div class="calc-memrow">
+        <button type="button" data-ck="MC">MC</button>
+        <button type="button" data-ck="MR">MR</button>
+        <button type="button" data-ck="M+">M+</button>
+        <button type="button" data-ck="M-">M−</button>
+      </div>
+      <div class="calc-keys" id="calcKeys">
+        <button type="button" data-ck="C" class="fn">C</button>
+        <button type="button" data-ck="(" class="fn">(</button>
+        <button type="button" data-ck=")" class="fn">)</button>
+        <button type="button" data-ck="/" class="fn">÷</button>
+        <button type="button" data-ck="7">7</button>
+        <button type="button" data-ck="8">8</button>
+        <button type="button" data-ck="9">9</button>
+        <button type="button" data-ck="*" class="fn">×</button>
+        <button type="button" data-ck="4">4</button>
+        <button type="button" data-ck="5">5</button>
+        <button type="button" data-ck="6">6</button>
+        <button type="button" data-ck="-" class="fn">−</button>
+        <button type="button" data-ck="1">1</button>
+        <button type="button" data-ck="2">2</button>
+        <button type="button" data-ck="3">3</button>
+        <button type="button" data-ck="+" class="fn">+</button>
+        <button type="button" data-ck="%" class="fn">%</button>
+        <button type="button" data-ck="0">0</button>
+        <button type="button" data-ck=".">.</button>
+        <button type="button" data-ck="^" class="fn">^</button>
+        <button type="button" data-ck="back" class="fn wide-2">⌫</button>
+        <button type="button" data-ck="=" class="eq wide-2">=</button>
+      </div>
+      <div class="fin-head"><b>재무 계산</b><span>PV · FV · 연금현가 · WACC · CAPM</span></div>
+      <div class="fin-tabs" id="finTabs"></div>
+      <div class="fin-body" id="finBody"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 공식·기준서 -->
+<div class="modal" id="cheatModal" hidden>
+  <div class="modal-backdrop" data-close="cheat"></div>
+  <div class="sheet cheat-sheet" role="dialog" aria-label="공식·기준서">
+    <div class="sheet-head">
+      <b>📌 공식·기준서</b>
+      <button class="icon-btn" data-close="cheat" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="cheat-tabs" id="cheatTabs" role="tablist"></div>
+    <div class="sheet-body cheat-body" id="cheatBody"></div>
+  </div>
+</div>
+
+<!-- 플래시카드 -->
+<div class="modal" id="flashModal" hidden>
+  <div class="modal-backdrop" data-close="flash"></div>
+  <div class="sheet flash-sheet" role="dialog" aria-label="플래시카드">
+    <div class="sheet-head">
+      <b>🃏 플래시카드</b>
+      <span class="flash-count" id="flashCount"></span>
+      <button class="icon-btn" data-close="flash" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="flash-stage" id="flashStage">
+      <div class="flash-card" id="flashCard" role="button" tabindex="0" aria-label="카드를 눌러 뒤집기">
+        <div class="flash-side flash-front" id="flashFront"></div>
+        <div class="flash-side flash-back" id="flashBack"></div>
+      </div>
+    </div>
+    <div class="flash-actions">
+      <button class="btn ghost small" id="flashPrev" type="button">← 이전</button>
+      <button class="btn ghost small" id="flashFlip" type="button">풀이 보기</button>
+      <button class="btn primary small" id="flashNext" type="button">다음 →</button>
+    </div>
+  </div>
+</div>
+
+<!-- 2모델 비교 -->
+<div class="modal" id="compareModal" hidden>
+  <div class="modal-backdrop" data-close="compare"></div>
+  <div class="sheet compare-sheet" role="dialog" aria-label="2모델 비교">
+    <div class="sheet-head">
+      <b>⚖ 2모델 비교</b>
+      <button class="icon-btn" data-close="compare" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="cmp-pick" id="cmpPick"></div>
+    <div class="cmp-tabs" id="cmpTabs"></div>
+    <div class="cmp-grid" id="cmpGrid"></div>
+  </div>
+</div>
+
 <!-- 사진 자르기 -->
 <div class="crop-modal" id="cropModal" hidden>
   <div class="crop-head">
@@ -247,6 +454,30 @@
   </div>
 </div>
 
+<!-- 인앱 카메라 (getUserMedia) -->
+<div class="cam-modal" id="camModal" hidden>
+  <div class="cam-top">
+    <span>문제 찍기</span>
+    <button class="icon-btn" id="camClose" type="button" aria-label="닫기">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="cam-stage" id="camStage">
+    <video id="camVideo" playsinline autoplay muted></video>
+    <div class="cam-msg" id="camMsg">카메라 준비 중…</div>
+    <div class="cam-fallback-panel" id="camFallbackPanel" hidden>
+      <p id="camFallbackMsg">인앱 카메라를 열지 못했어.</p>
+      <label class="btn primary small" for="cameraInput" id="camFallback">📷 시스템 카메라로 열기</label>
+      <small>위 버튼이 안 열리면 갤러리에서 사진을 골라도 돼.</small>
+    </div>
+  </div>
+  <div class="cam-controls">
+    <label class="cam-side-btn" for="fileInput" id="camAlb" role="button" tabindex="0">갤러리</label>
+    <button class="cam-shutter" id="camShutter" type="button" aria-label="촬영" title="촬영" disabled><span></span></button>
+    <button class="cam-side-btn" id="camCancel" type="button">닫기</button>
+  </div>
+</div>
+
 <!-- 사진 확대 -->
 <div class="lightbox" id="lightbox" hidden>
   <img id="lightboxImg" alt="첨부 사진">
@@ -258,6 +489,7 @@
 
 <script defer src="https://cdn.jsdelivr.net/npm/marked@18.4.4/lib/marked.umd.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
-<script defer src="./app.js?v=1.1.0"></script>
+<script defer src="./data.js?v=1.2.0"></script>
+<script defer src="./app.js?v=1.2.0"></script>
 </body>
 </html>
