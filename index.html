@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5">
+<title>CPA 풀이 · 문제 사진 AI 채팅</title>
+<meta name="description" content="CPA 문제 사진을 찍어 올리면 풀이와 계산식을 바로 풀어주는 초경량 AI 채팅 앱">
+<meta name="theme-color" content="#f7f6ff">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="CPA 풀이">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="icon" href="./icon-192.png">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
+<link rel="stylesheet" href="./styles.css?v=1">
+</head>
+<body>
+<div class="app" id="app">
+
+  <header class="topbar">
+    <button class="icon-btn" id="btnMenu" title="대화 목록" aria-label="대화 목록">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+    </button>
+    <div class="title-wrap">
+      <h1 id="chatTitle">CPA 풀이</h1>
+      <span class="sub" id="chatMeta">문제 사진 · 수식 · AI 채팅</span>
+    </div>
+    <button class="icon-btn" id="btnNew" title="새 대화" aria-label="새 대화">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button class="icon-btn" id="btnSettings" title="설정" aria-label="설정">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.1 13.9a7.7 7.7 0 0 0 0-3.8l2-1.6-2-3.4-2.4 1a7.7 7.7 0 0 0-3.3-1.9L13 1.8h-4l-.4 2.4A7.7 7.7 0 0 0 5.3 6.1l-2.4-1-2 3.4 2 1.6a7.7 7.7 0 0 0 0 3.8l-2 1.6 2 3.4 2.4-1a7.7 7.7 0 0 0 3.3 1.9l.4 2.4h4l.4-2.4a7.7 7.7 0 0 0 3.3-1.9l2.4 1 2-3.4z" transform="translate(0.5 0) scale(0.95)"/></svg>
+    </button>
+  </header>
+
+  <section class="modelbar" aria-label="모델 선택">
+    <div class="chips" id="modelChips"></div>
+  </section>
+
+  <section class="subjectbar">
+    <div class="seg" id="subjectSeg" role="tablist" aria-label="과목 모드">
+      <button class="seg-btn" data-subject="calc" role="tab">계산 3과목</button>
+      <button class="seg-btn" data-subject="audit" role="tab">회계감사</button>
+      <button class="seg-btn" data-subject="free" role="tab">자유 질문</button>
+    </div>
+    <label class="effort" title="추론 강도 (reasoning_effort)">
+      <span>추론</span>
+      <select id="effortSelect" aria-label="추론 강도">
+        <option value="none">끔</option>
+        <option value="low">low</option>
+        <option value="medium">medium</option>
+        <option value="high">high</option>
+      </select>
+    </label>
+  </section>
+
+  <main class="chat" id="chatScroll">
+    <section class="welcome" id="welcome" hidden>
+      <img class="welcome-icon" src="./icon-192.png" alt="">
+      <h2>CPA 문제, 찍고 바로 풀자</h2>
+      <p>문제 사진을 올리거나 궁금한 걸 물어보면<br>풀이와 계산식을 바로 풀어줄게.</p>
+      <div class="key-card" id="keyCard" hidden>
+        <span>OpenLux API 키를 한 번만 저장하면 돼</span>
+        <button class="btn primary small" id="welcomeSettings">키 넣으러 가기</button>
+      </div>
+      <div class="examples" id="examples">
+        <button class="example" data-subject="calc" data-text="중급회계: 유형자산 재평가모형에서 감가상각누계액 처리를 예시로 설명해줘">
+          <b>중급회계</b><span>재평가모형 감가상각누계액 처리</span>
+        </button>
+        <button class="example" data-subject="calc" data-text="원가관리회계: 배부차이 조정 계산 문제를 짧은 예시로 풀어줘">
+          <b>원가관리회계</b><span>배부차이 조정 계산 예시</span>
+        </button>
+        <button class="example" data-subject="audit" data-text="회계감사: 감사인의 독립성 위협 유형과 대응 방식을 정리해줘">
+          <b>회계감사</b><span>독립성 위협과 대응</span>
+        </button>
+      </div>
+      <p class="welcome-foot">사진은 보내기 전에 최대 1280px로 자동 압축돼.</p>
+    </section>
+    <div class="messages" id="messages"></div>
+  </main>
+
+  <footer class="composer">
+    <div class="attach-row" id="attachRow" hidden></div>
+    <div class="composer-inner">
+      <button class="icon-btn round" id="btnPhoto" title="사진 첨부 (카메라·갤러리)" aria-label="사진 첨부">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.7l1.2-2h5.2l1.2 2h1.7A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.4" r="3.3"/></svg>
+      </button>
+      <input type="file" id="fileInput" accept="image/*" multiple hidden>
+      <textarea id="input" rows="1" placeholder="문제 사진을 찍거나 질문을 입력해…" enterkeyhint="enter" autocomplete="off"></textarea>
+      <button class="send-btn" id="btnSend" title="보내기" aria-label="보내기" disabled>
+        <svg class="ico-send" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        <svg class="ico-stop" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+      </button>
+    </div>
+  </footer>
+</div>
+
+<!-- 대화 목록 드로어 -->
+<div class="drawer" id="drawer" hidden>
+  <div class="drawer-backdrop" data-close="drawer"></div>
+  <aside class="drawer-panel" role="dialog" aria-label="대화 목록">
+    <div class="drawer-head">
+      <b>대화 목록</b>
+      <button class="icon-btn" data-close="drawer" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <button class="btn primary wide" id="drawerNew">＋ 새 대화</button>
+    <div class="chat-list" id="chatList"></div>
+    <div class="drawer-foot">
+      <button class="btn ghost danger-text" id="btnClearAll">대화 기록 모두 지우기</button>
+    </div>
+  </aside>
+</div>
+
+<!-- 설정 시트 -->
+<div class="modal" id="settingsModal" hidden>
+  <div class="modal-backdrop" data-close="settings"></div>
+  <div class="sheet" role="dialog" aria-label="설정">
+    <div class="sheet-head">
+      <b>설정</b>
+      <button class="icon-btn" data-close="settings" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body">
+
+      <div class="field">
+        <label for="setKey">OpenLux API 키</label>
+        <div class="key-row">
+          <input type="password" id="setKey" placeholder="여기에 키를 붙여넣기" autocomplete="off" spellcheck="false">
+          <button class="btn ghost small" id="btnShowKey" type="button">보기</button>
+        </div>
+        <p class="hint">이 폰 브라우저(localStorage)에만 저장돼. 서버·GitHub엔 절대 안 올라가.</p>
+      </div>
+
+      <div class="field">
+        <label for="setBase">API 주소 (Base URL)</label>
+        <input type="url" id="setBase" placeholder="https://api.openlux.ai/v1" autocomplete="off" spellcheck="false">
+        <p class="hint">OpenAI 호환 엔드포인트면 어디든 OK (Zerouter, APIMaster, OpenRouter 등).</p>
+        <div class="row-btns">
+          <button class="btn ghost small" id="btnTest" type="button">연결·키 확인</button>
+          <span class="test-result" id="testResult"></span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="setCustomModel">모델 직접 추가</label>
+        <div class="key-row">
+          <input type="text" id="setCustomModel" placeholder="예: gpt-6.1-terra" autocomplete="off" spellcheck="false">
+          <button class="btn ghost small" id="btnAddModel" type="button">추가</button>
+        </div>
+        <div class="custom-models" id="customModels"></div>
+      </div>
+
+      <div class="field">
+        <label for="setMaxTokens">응답 최대 토큰 (비움 = 자동)</label>
+        <input type="number" id="setMaxTokens" inputmode="numeric" min="256" step="256" placeholder="자동">
+      </div>
+
+      <div class="field row-field">
+        <div>
+          <b>Claude 등에도 reasoning_effort 전송</b>
+          <p class="hint">기본은 끔. 켜면 모든 모델에 보내고, 서버가 거부하면 자동으로 빼고 다시 보내.</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="setEffortAll"><span></span></label>
+      </div>
+
+      <div class="field">
+        <button class="btn ghost" id="btnInstall" type="button" hidden>📲 홈 화면에 추가 (앱 설치)</button>
+      </div>
+
+      <div class="field">
+        <button class="btn danger-soft" id="btnClearChatsSettings" type="button">대화 기록 모두 지우기</button>
+      </div>
+
+      <p class="about">
+        CPA 풀이 v1.0 · 최근 16개 메시지까지 문맥으로 보내.<br>
+        예상 비용은 오픈럭스 최저 공개 단가(2026-12-23 기준)로 계산한 추정치야. 캐시 토큰은 입력가 10%로 계산.
+      </p>
+    </div>
+  </div>
+</div>
+
+<!-- 사진 확대 -->
+<div class="lightbox" id="lightbox" hidden>
+  <img id="lightboxImg" alt="첨부 사진">
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<noscript><p style="padding:24px">이 앱은 JavaScript가 필요해.</p></noscript>
+
+<script defer src="https://cdn.jsdelivr.net/npm/marked@18.4.4/lib/marked.umd.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
+<script defer src="./app.js?v=1"></script>
+</body>
+</html>
