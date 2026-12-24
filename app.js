@@ -6,15 +6,24 @@
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.1.0';
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
+  const LS_BOOKMARKS = 'cpaStudy.bookmarks.v1';
   const DEFAULT_BASE = 'https://api.openlux.ai/v1';
   const HISTORY_LIMIT = 16;      // 문맥으로 보낼 최근 메시지 수
   const MAX_IMAGES = 3;          // 메시지당 첨부 사진 수
   const MAX_IMAGE_SIDE = 1280;   // 사진 리사이즈 최대 변
+  const CROP_QUALITY = 0.85;     // 잘라낸 사진 JPEG 품질
   const CACHE_RATE = 0.1;        // 캐시 토큰은 입력가의 10%로 추정
+
+  // 과목을 바꿀 때 자동으로 맞춰 줄 추천 모델·추론 강도
+  const RECOMMEND = {
+    calc: { model: 'gpt-6.2-sol', effort: 'high' },
+    audit: { model: 'claude-sonnet-5-5', effort: 'medium' },
+  };
+  const SUBJECT_LABEL = { calc: '계산 3과목', audit: '회계감사', free: '자유 질문' };
 
   // 오픈럭스 최저 공개 단가 (USD / 1M 토큰, 입력/출력) — 2026-12-23 기준
   const MODEL_PRESETS = [
@@ -52,6 +61,7 @@
       customModels: [],
       maxTokens: '',
       effortAll: false,
+      autoModel: true,
       noEffortModels: [],
       noUsageModels: [],
     };
@@ -113,6 +123,20 @@
     }
   }
 
+  /* ───────────────────────── 북마크(오답노트) 저장 ───────────────────────── */
+  function loadBookmarks() {
+    try {
+      const a = JSON.parse(localStorage.getItem(LS_BOOKMARKS) || '[]');
+      return Array.isArray(a) ? a.filter(b => b && typeof b === 'object' && b.id && b.messageId) : [];
+    } catch (e) { return []; }
+  }
+  let bookmarks = loadBookmarks();
+  function saveBookmarks() {
+    try { localStorage.setItem(LS_BOOKMARKS, JSON.stringify(bookmarks)); return true; }
+    catch (e) { toast('북마크를 저장하지 못했어 (저장 공간 부족)'); return false; }
+  }
+  function isBookmarked(messageId) { return bookmarks.some(b => b.messageId === messageId); }
+
   let streaming = null;       // { chatId, msgId, ctrl }
   let pendingImages = [];     // dataURL[]
   let stickBottom = true;
@@ -120,6 +144,10 @@
   let lastStreamSave = 0;
   let deferredInstall = null;
   let stopStreamFn = null;
+  let drawerTab = 'chats';    // 'chats' | 'bookmarks'
+  let bmFilter = 'all';       // 'all' | 'calc' | 'audit' | 'free'
+  let bmDetailId = null;
+  let crop = null;            // 사진 자르기 상태
 
   /* ───────────────────────── 유틸 ───────────────────────── */
   const $ = (id) => document.getElementById(id);
@@ -148,11 +176,20 @@
   const messagesEl = el('messages');
   const attachRow = el('attachRow');
   const fileInput = el('fileInput');
+  const cameraInput = el('cameraInput');
   const inputEl = el('input');
   const btnSend = el('btnSend');
   const btnPhoto = el('btnPhoto');
+  const btnCamera = el('btnCamera');
   const drawerEl = el('drawer');
   const chatListEl = el('chatList');
+  const bmPaneEl = el('bmPane');
+  const bmListEl = el('bmList');
+  const bmFiltersEl = el('bmFilters');
+  const bookmarkModal = el('bookmarkModal');
+  const cropModal = el('cropModal');
+  const cropStage = el('cropStage');
+  const cropCanvas = el('cropCanvas');
   const settingsModal = el('settingsModal');
   const setKey = el('setKey');
   const setBase = el('setBase');
@@ -160,6 +197,7 @@
   const customModelsEl = el('customModels');
   const setMaxTokens = el('setMaxTokens');
   const setEffortAll = el('setEffortAll');
+  const setAutoModel = el('setAutoModel');
   const testResultEl = el('testResult');
   const btnInstall = el('btnInstall');
   const lightbox = el('lightbox');
@@ -201,6 +239,25 @@
       b.setAttribute('aria-selected', on ? 'true' : 'false');
     });
     effortSelect.value = settings.effort || 'high';
+  }
+
+  // 과목 변경 + (설정이 켜져 있으면) 추천 모델·추론 강도 자동 전환
+  function setSubject(subj) {
+    settings.subject = subj;
+    let switched = false;
+    const rec = RECOMMEND[subj];
+    if (settings.autoModel !== false && rec && (settings.model !== rec.model || settings.effort !== rec.effort)) {
+      settings.model = rec.model;
+      settings.effort = rec.effort;
+      switched = true;
+    }
+    saveSettings();
+    renderSubject();
+    if (switched) {
+      renderChips();
+      updateHeader();
+      toast((SUBJECT_LABEL[subj] || subj) + ' → ' + settings.model + ' · ' + settings.effort, 1800);
+    }
   }
 
   /* ───────────────────────── 마크다운 + LaTeX 렌더 ───────────────────────── */
@@ -378,7 +435,40 @@
       wrap.appendChild(t);
     });
     if (ex.math.length) replaceMath(container, ex.math);
+    container.querySelectorAll('.katex-display').forEach(d => { d.style.fontSize = ''; });
     return container.innerHTML;
+  }
+
+  // 긴 display 수식이 버블 밖으로 잘리지 않도록 글자 크기를 살짝 줄여 맞춘다 (가로 스크롤은 마지막 보루)
+  function fitDisplayMath(root) {
+    if (!root) return;
+    const pass = () => {
+      if (!root.isConnected && root !== messagesEl) return;
+      root.querySelectorAll('.md .katex-display').forEach(d => {
+        d.style.fontSize = '';
+        d.classList.remove('katex-scroll');
+        let avail = d.clientWidth;
+        let need = d.scrollWidth;
+        if (!(avail > 0) || need <= avail + 1) return;
+        const base = parseFloat(getComputedStyle(d).fontSize) || 12;
+        let fs = base;
+        // KaTeX 宽度不线性，所以缩→量→再缩 반복 (최소 8px)
+        for (let i = 0; i < 8 && need > avail + 1 && fs > 8.2; i++) {
+          fs = Math.max(8, fs * (avail / need) * 0.97);
+          d.style.fontSize = fs.toFixed(2) + 'px';
+          avail = d.clientWidth;
+          need = d.scrollWidth;
+        }
+        // 그래도 넘치면 왼쪽부터 가로 스크롤되게 정렬을 바꿔 잘림 방지
+        if (need > avail + 1) d.classList.add('katex-scroll');
+      });
+    };
+    pass();
+    // 레이아웃·웹폰트가 늦게 잡히면 폭이 살짝 달라져서 한 번 더 맞춘다
+    requestAnimationFrame(() => { try { pass(); } catch (e) { /* ignore */ } });
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => { try { pass(); } catch (e) { /* ignore */ } }).catch(() => { /* ignore */ });
+    }
   }
 
   /* ───────────────────────── 사용량·비용 ───────────────────────── */
@@ -506,9 +596,17 @@
       body += `<div class="msg-error" style="background:#fff7e6;color:#8a6414">최대 토큰에 걸려 답변이 잘렸어. 설정의 최대 토큰을 비우거나 늘려줘.</div>`;
     }
     const hasFoot = !!(m.content || m.usage);
-    const foot = hasFoot
-      ? `<div class="msg-foot">${statsHTML(m)}<button class="copy-btn" data-copy="${esc(m.id)}">복사</button></div>`
-      : '';
+    let foot = '';
+    if (hasFoot) {
+      const on = isBookmarked(m.id);
+      let actions = '';
+      if (!isStreaming) {
+        actions += `<button class="foot-btn regen-btn" data-regen="${esc(m.id)}" title="지금 선택한 모델·추론으로 다시 풀기" aria-label="다시 풀기">↻ 다시 풀기</button>`;
+        actions += `<button class="foot-btn bm-btn${on ? ' on' : ''}" data-bookmark="${esc(m.id)}" title="${on ? '북마크 해제' : '오답노트에 저장'}" aria-label="북마크">${on ? '★' : '☆'}</button>`;
+      }
+      actions += `<button class="foot-btn copy-btn" data-copy="${esc(m.id)}">복사</button>`;
+      foot = `<div class="msg-foot">${statsHTML(m)}<span class="foot-actions">${actions}</span></div>`;
+    }
     const tag = `<span class="model-tag">${esc(m.model || '')}${m.effort && m.effort !== 'none' ? ' · ' + esc(m.effort) : ''}</span>`;
     return `<div class="msg assistant" data-id="${esc(m.id)}">${tag}<div class="bubble">${body}${foot}</div></div>`;
   }
@@ -535,6 +633,7 @@
       messagesEl.innerHTML = chat.messages.map(m =>
         m.role === 'user' ? userHTML(m) : assistantHTML(m, !!(streaming && streaming.chatId === chat.id && streaming.msgId === m.id))
       ).join('');
+      fitDisplayMath(messagesEl);
     }
     renderChips();
     renderSubject();
@@ -561,8 +660,7 @@
         const tmp = document.createElement('div');
         tmp.innerHTML = assistantHTML(asst, !final);
         const fresh = tmp.firstElementChild;
-        if (fresh) node.replaceWith(fresh);
-        scrollBottom(false);
+        if (fresh) { node.replaceWith(fresh); fitDisplayMath(fresh); scrollBottom(false); }
       }
     }
     const now = Date.now();
@@ -594,7 +692,9 @@
     if (!pendingImages.length) { attachRow.hidden = true; attachRow.innerHTML = ''; return; }
     attachRow.hidden = false;
     attachRow.innerHTML = pendingImages.map((u, i) =>
-      `<div class="attach-item"><img src="${u}" alt="첨부 ${i + 1}"><button data-rm="${i}" aria-label="사진 빼기">✕</button></div>`
+      `<div class="attach-item"><img src="${u}" alt="첨부 ${i + 1}" data-crop="${i}" title="눌러서 문제 부분만 자르기">` +
+      `<button class="att-crop" type="button" data-crop="${i}" aria-label="자르기" title="자르기"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 2v16h16M2 6h16v16"/></svg></button>` +
+      `<button class="att-rm" type="button" data-rm="${i}" aria-label="사진 빼기">✕</button></div>`
     ).join('');
   }
 
@@ -661,6 +761,185 @@
     }
     renderAttachments();
     updateSendBtn();
+  }
+
+  /* ───────────────────────── 사진 자르기 (문제 영역만) ───────────────────────── */
+  function openCrop(idx) {
+    const src = pendingImages[idx];
+    if (!src) return;
+    cropModal.hidden = false;
+    loadImage(src).then(img => {
+      const iw = img.naturalWidth || img.width;
+      const ih = img.naturalHeight || img.height;
+      if (!iw || !ih) { closeCrop(); toast('사진 크기를 읽지 못했어'); return; }
+      const maxW = Math.max(120, cropStage.clientWidth - 4);
+      const maxH = Math.max(120, cropStage.clientHeight - 4);
+      const scale = Math.min(maxW / iw, maxH / ih, 1);
+      const dispW = Math.max(1, Math.round(iw * scale));
+      const dispH = Math.max(1, Math.round(ih * scale));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      cropCanvas.width = Math.round(dispW * dpr);
+      cropCanvas.height = Math.round(dispH * dpr);
+      cropCanvas.style.width = dispW + 'px';
+      cropCanvas.style.height = dispH + 'px';
+      crop = { idx: idx, img: img, iw: iw, ih: ih, dispW: dispW, dispH: dispH, dpr: dpr, rect: { x: 0, y: 0, w: dispW, h: dispH }, drag: null };
+      drawCrop();
+    }).catch(() => { closeCrop(); toast('사진을 열지 못했어'); });
+  }
+
+  function closeCrop() {
+    crop = null;
+    cropModal.hidden = true;
+    const ctx = cropCanvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cropCanvas.width, cropCanvas.height);
+  }
+
+  function drawCrop() {
+    if (!crop) return;
+    const img = crop.img, dispW = crop.dispW, dispH = crop.dispH, dpr = crop.dpr, r = crop.rect;
+    const ctx = cropCanvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, dispW, dispH);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, dispW, dispH);
+    ctx.drawImage(img, 0, 0, dispW, dispH);
+    // 선택 밖 어둡게
+    ctx.fillStyle = 'rgba(12, 13, 32, .58)';
+    if (r.y > 0) ctx.fillRect(0, 0, dispW, r.y);
+    if (r.y + r.h < dispH) ctx.fillRect(0, r.y + r.h, dispW, dispH - r.y - r.h);
+    if (r.x > 0) ctx.fillRect(0, r.y, r.x, r.h);
+    if (r.x + r.w < dispW) ctx.fillRect(r.x + r.w, r.y, dispW - r.x - r.w, r.h);
+    // 삼분할 가이드 + 테두리
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255, 255, 255, .55)';
+    for (let i = 1; i <= 2; i++) {
+      ctx.beginPath(); ctx.moveTo(r.x + r.w * i / 3, r.y); ctx.lineTo(r.x + r.w * i / 3, r.y + r.h); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(r.x, r.y + r.h * i / 3); ctx.lineTo(r.x + r.w, r.y + r.h * i / 3); ctx.stroke();
+    }
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#9a8bf5';
+    ctx.strokeRect(r.x + 1, r.y + 1, Math.max(0, r.w - 2), Math.max(0, r.h - 2));
+    // 모서리 핸들
+    const corners = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]];
+    for (const c of corners) {
+      ctx.beginPath(); ctx.arc(c[0], c[1], 10, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#6c63e8';
+      ctx.stroke();
+    }
+  }
+
+  function cropPos(e) {
+    const r = cropCanvas.getBoundingClientRect();
+    const sx = crop.dispW / (r.width || crop.dispW);
+    const sy = crop.dispH / (r.height || crop.dispH);
+    return { x: (e.clientX - r.left) * sx, y: (e.clientY - r.top) * sy };
+  }
+
+  function cropPointerDown(e) {
+    if (!crop) return;
+    e.preventDefault();
+    try { cropCanvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    const p = cropPos(e);
+    const r = crop.rect;
+    const hit = 28;
+    const near = (cx, cy) => Math.abs(p.x - cx) <= hit && Math.abs(p.y - cy) <= hit;
+    let mode = 'new', corner = null;
+    if (near(r.x, r.y)) { mode = 'resize'; corner = 'nw'; }
+    else if (near(r.x + r.w, r.y)) { mode = 'resize'; corner = 'ne'; }
+    else if (near(r.x, r.y + r.h)) { mode = 'resize'; corner = 'sw'; }
+    else if (near(r.x + r.w, r.y + r.h)) { mode = 'resize'; corner = 'se'; }
+    else if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) { mode = 'move'; }
+    crop.drag = { mode: mode, corner: corner, start: p, orig: { x: r.x, y: r.y, w: r.w, h: r.h } };
+    if (mode === 'new') {
+      const x = Math.max(0, Math.min(crop.dispW, p.x));
+      const y = Math.max(0, Math.min(crop.dispH, p.y));
+      crop.rect = { x: x, y: y, w: 1, h: 1 };
+    }
+  }
+
+  function cropPointerMove(e) {
+    if (!crop || !crop.drag) return;
+    e.preventDefault();
+    const p = cropPos(e);
+    const d = crop.drag, o = d.orig;
+    const MIN = 36;
+    if (d.mode === 'move') {
+      let nx = o.x + (p.x - d.start.x);
+      let ny = o.y + (p.y - d.start.y);
+      nx = Math.max(0, Math.min(crop.dispW - o.w, nx));
+      ny = Math.max(0, Math.min(crop.dispH - o.h, ny));
+      crop.rect = { x: nx, y: ny, w: o.w, h: o.h };
+    } else if (d.mode === 'resize') {
+      let x1 = o.x, y1 = o.y, x2 = o.x + o.w, y2 = o.y + o.h;
+      const dx = p.x - d.start.x, dy = p.y - d.start.y;
+      if (d.corner.indexOf('w') !== -1) x1 = Math.max(0, Math.min(x2 - MIN, o.x + dx));
+      if (d.corner.indexOf('e') !== -1) x2 = Math.min(crop.dispW, Math.max(x1 + MIN, o.x + o.w + dx));
+      if (d.corner.indexOf('n') !== -1) y1 = Math.max(0, Math.min(y2 - MIN, o.y + dy));
+      if (d.corner.indexOf('s') !== -1) y2 = Math.min(crop.dispH, Math.max(y1 + MIN, o.y + o.h + dy));
+      crop.rect = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+    } else if (d.mode === 'new') {
+      const x1 = Math.max(0, Math.min(d.start.x, p.x));
+      const y1 = Math.max(0, Math.min(d.start.y, p.y));
+      const x2 = Math.min(crop.dispW, Math.max(d.start.x, p.x));
+      const y2 = Math.min(crop.dispH, Math.max(d.start.y, p.y));
+      crop.rect = { x: x1, y: y1, w: Math.max(1, x2 - x1), h: Math.max(1, y2 - y1) };
+    }
+    drawCrop();
+  }
+
+  function cropPointerUp(e) {
+    if (!crop || !crop.drag) return;
+    const d = crop.drag;
+    crop.drag = null;
+    if (d.mode === 'new' && (crop.rect.w < 12 || crop.rect.h < 12)) {
+      crop.rect = d.orig; // 너무 작게 찍혔으면 원래대로
+      drawCrop();
+    }
+  }
+
+  function cropReset() {
+    if (!crop) return;
+    crop.rect = { x: 0, y: 0, w: crop.dispW, h: crop.dispH };
+    crop.drag = null;
+    drawCrop();
+  }
+
+  async function applyCrop() {
+    if (!crop) return;
+    const idx = crop.idx;
+    const img = crop.img, iw = crop.iw, ih = crop.ih, dispW = crop.dispW, dispH = crop.dispH, r = crop.rect;
+    let sx = Math.round(r.x * iw / dispW);
+    let sy = Math.round(r.y * ih / dispH);
+    let sw = Math.round(r.w * iw / dispW);
+    let sh = Math.round(r.h * ih / dispH);
+    sx = Math.max(0, Math.min(iw - 1, sx));
+    sy = Math.max(0, Math.min(ih - 1, sy));
+    sw = Math.max(1, Math.min(iw - sx, sw));
+    sh = Math.max(1, Math.min(ih - sy, sh));
+    if (sw < 16 || sh < 16) { toast('자를 영역이 너무 작아'); return; }
+    const outScale = Math.min(1, MAX_IMAGE_SIDE / Math.max(sw, sh));
+    const ow = Math.max(1, Math.round(sw * outScale));
+    const oh = Math.max(1, Math.round(sh * outScale));
+    const c = document.createElement('canvas');
+    c.width = ow; c.height = oh;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, ow, oh);
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, ow, oh);
+    const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', CROP_QUALITY));
+    if (!blob) { toast('자르기에 실패했어'); return; }
+    let dataUrl;
+    try { dataUrl = await blobToDataURL(blob); } catch (err) { toast('자르기에 실패했어'); return; }
+    if (pendingImages[idx] === undefined) { closeCrop(); return; }
+    pendingImages[idx] = dataUrl;
+    closeCrop();
+    renderAttachments();
+    updateSendBtn();
+    toast('문제 부분만 잘랐어 (' + ow + '×' + oh + ')', 1600);
   }
 
   /* ───────────────────────── API 호출 ───────────────────────── */
@@ -925,6 +1204,166 @@
     runStream(chat, asst, apiMessages);
   }
 
+  // ↻ 다시 풀기: 같은 문제를 지금 선택한 모델·추론 강도로 다시 보낸다
+  function regenerateAssistant(msgId) {
+    if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); return; }
+    if (!settings.apiKey || !settings.apiKey.trim()) { toast('설정에서 API 키를 먼저 넣어줘'); openSettings(); return; }
+    const chat = getCurrentChat();
+    if (!chat) return;
+    const idx = chat.messages.findIndex(m => m.id === msgId);
+    if (idx < 0) return;
+    const target = chat.messages[idx];
+    if (!target || target.role !== 'assistant') return;
+    const prevUser = chat.messages[idx - 1];
+    if (!prevUser || prevUser.role !== 'user') { toast('다시 풀 문제를 찾지 못했어'); return; }
+    chat.messages.splice(idx); // 이 답변과 그 뒤 메시지는 새 답변으로 대체
+    const apiMessages = buildApiMessages(chat);
+    const asst = {
+      id: uid(), role: 'assistant', content: '', reasoning: '',
+      model: settings.model, effort: settings.effort, subject: settings.subject,
+      ts: Date.now(), usage: null, error: null, regenOf: msgId,
+    };
+    chat.messages.push(asst);
+    chat.updatedAt = Date.now();
+    saveChats();
+    renderAll();
+    scrollBottom(true);
+    toast('지금 설정(' + settings.model + ' · ' + settings.effort + ')으로 다시 풀어', 1600);
+    runStream(chat, asst, apiMessages);
+  }
+
+  /* ───────────────────────── 북마크(오답노트) ───────────────────────── */
+  function cleanPreview(s, n) {
+    let t = String(s || '').replace(/```[\s\S]*?```/g, ' ').replace(/\$\$?/g, ' ');
+    t = t.replace(/[#>*`\\_~]/g, ' ').replace(/\s+/g, ' ').trim();
+    return t.length > n ? t.slice(0, n) + '…' : t;
+  }
+
+  function syncBookmarkButton(messageId) {
+    const on = isBookmarked(messageId);
+    messagesEl.querySelectorAll('[data-bookmark]').forEach(btn => {
+      if (btn.getAttribute('data-bookmark') !== messageId) return;
+      btn.classList.toggle('on', on);
+      btn.textContent = on ? '★' : '☆';
+      btn.title = on ? '북마크 해제' : '오답노트에 저장';
+    });
+  }
+
+  function toggleBookmark(msgId) {
+    const chat = getCurrentChat();
+    if (!chat) return;
+    const idx = chat.messages.findIndex(m => m.id === msgId);
+    const m = chat.messages[idx];
+    if (!m || m.role !== 'assistant' || !m.content) return;
+    const ex = bookmarks.find(b => b.messageId === msgId);
+    if (ex) { removeBookmark(ex.id); toast('북마크를 뺐어', 1400); return; }
+    const q = idx > 0 && chat.messages[idx - 1].role === 'user' ? chat.messages[idx - 1] : null;
+    const qText = q ? (String(q.content || '').trim() || ((q.images && q.images.length) ? '사진 문제' : '')) : '';
+    const b = {
+      id: uid(), chatId: chat.id, messageId: msgId,
+      questionPreview: cleanPreview(qText, 160) || '사진 문제',
+      answer: m.content,
+      answerPreview: cleanPreview(m.content, 130),
+      subject: m.subject || settings.subject || 'free',
+      model: m.model || settings.model || '',
+      createdAt: Date.now(),
+    };
+    bookmarks.unshift(b);
+    saveBookmarks();
+    syncBookmarkButton(msgId);
+    updateBmCount();
+    toast('⭐ 오답노트에 저장했어', 1500);
+  }
+
+  function removeBookmark(bmId) {
+    const i = bookmarks.findIndex(b => b.id === bmId);
+    if (i < 0) return;
+    const b = bookmarks.splice(i, 1)[0];
+    saveBookmarks();
+    syncBookmarkButton(b.messageId);
+    updateBmCount();
+    if (!drawerEl.hidden && drawerTab === 'bookmarks') renderBookmarks();
+  }
+
+  function updateBmCount() {
+    const c = el('bmCount');
+    if (c) c.textContent = bookmarks.length ? ' ' + bookmarks.length : '';
+  }
+
+  function openBookmarkDetail(id) {
+    const b = bookmarks.find(x => x.id === id);
+    if (!b) return;
+    bmDetailId = id;
+    el('bmDetailBody').innerHTML =
+      `<div class="bm-q">` +
+        `<span class="bm-tag">${esc(SUBJECT_LABEL[b.subject] || '자유 질문')} · ${esc(b.model || '')} · ${esc(timeLabel(b.createdAt))}</span>` +
+        `<div class="bm-qtext">${esc(b.questionPreview || '사진 문제')}</div>` +
+      `</div>` +
+      `<div class="md bm-md">${renderMarkdown(b.answer || '')}</div>`;
+    fitDisplayMath(el('bmDetailBody'));
+    el('bmGoChat').hidden = !chats.some(c => c.id === b.chatId);
+    bookmarkModal.hidden = false;
+  }
+
+  function closeBookmarkDetail() {
+    bookmarkModal.hidden = true;
+    bmDetailId = null;
+  }
+
+  function goBookmarkChat() {
+    const b = bookmarks.find(x => x.id === bmDetailId);
+    if (!b) return;
+    if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); return; }
+    if (!chats.some(c => c.id === b.chatId)) { toast('그 대화는 삭제됐어. 저장된 풀이만 남아 있어'); return; }
+    closeBookmarkDetail();
+    switchChat(b.chatId);
+    requestAnimationFrame(() => {
+      const node = messagesEl.querySelector('.msg[data-id="' + b.messageId + '"]');
+      if (node) {
+        node.scrollIntoView({ block: 'center' });
+        node.classList.add('flash');
+        setTimeout(() => node.classList.remove('flash'), 1700);
+      } else {
+        toast('그 답변은 다시 풀기 등으로 바뀌었어. 북마크엔 저장돼 있어', 2200);
+      }
+    });
+  }
+
+  function renderBookmarks() {
+    bmFiltersEl.querySelectorAll('.bm-filter').forEach(f => f.classList.toggle('active', f.dataset.bmfilter === bmFilter));
+    const list = bmFilter === 'all' ? bookmarks.slice() : bookmarks.filter(b => (b.subject || 'free') === bmFilter);
+    if (!list.length) {
+      bmListEl.innerHTML = '<p class="hint" style="text-align:center;padding:18px 0">' +
+        (bookmarks.length ? '이 과목 북마크가 없어' : '답변 밑 ☆을 누르면 여기에 모여') + '</p>';
+      return;
+    }
+    bmListEl.innerHTML = list.map(b =>
+      `<div class="chat-item bm-item">` +
+        `<button class="ci-main" data-bmopen="${esc(b.id)}">` +
+          `<span class="ci-title">${esc(b.questionPreview || '사진 문제')}</span>` +
+          `<span class="ci-sub">${esc(SUBJECT_LABEL[b.subject] || '자유 질문')} · ${esc(b.model || '')} · ${esc(timeLabel(b.createdAt))}</span>` +
+          `<span class="bm-ans">${esc(b.answerPreview || '')}</span>` +
+        `</button>` +
+        `<button class="ci-del bm-star" data-bmdel="${esc(b.id)}" aria-label="북마크 해제" title="북마크 해제">★</button>` +
+      `</div>`
+    ).join('');
+  }
+
+  function renderDrawer() {
+    drawerEl.querySelectorAll('.dtab').forEach(t => {
+      const on = t.dataset.dtab === drawerTab;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    updateBmCount();
+    const isChats = drawerTab === 'chats';
+    el('drawerNew').hidden = !isChats;
+    chatListEl.hidden = !isChats;
+    bmPaneEl.hidden = isChats;
+    if (isChats) renderChatList();
+    else renderBookmarks();
+  }
+
   /* ───────────────────────── 대화 목록 / 전환 ───────────────────────── */
   function renderChatList() {
     const sorted = chats.filter(c => c.messages.length).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -942,7 +1381,7 @@
     }).join('');
   }
 
-  function openDrawer() { renderChatList(); drawerEl.hidden = false; }
+  function openDrawer() { drawerTab = 'chats'; renderDrawer(); drawerEl.hidden = false; }
   function closeDrawer() { drawerEl.hidden = true; }
 
   function newChat() {
@@ -981,6 +1420,7 @@
     setCustomModel.value = '';
     setMaxTokens.value = settings.maxTokens || '';
     setEffortAll.checked = !!settings.effortAll;
+    setAutoModel.checked = settings.autoModel !== false;
     testResultEl.textContent = '';
     testResultEl.className = 'test-result';
     renderCustomModels();
@@ -1078,9 +1518,7 @@
     subjectSeg.addEventListener('click', (e) => {
       const b = e.target.closest('.seg-btn');
       if (!b) return;
-      settings.subject = b.dataset.subject;
-      saveSettings();
-      renderSubject();
+      setSubject(b.dataset.subject);
     });
     effortSelect.addEventListener('change', () => {
       settings.effort = effortSelect.value;
@@ -1113,7 +1551,13 @@
       sendCurrent();
     });
 
-    // 사진
+    // 사진: 카메라(촬영) / 갤러리(다중 선택)
+    btnCamera.addEventListener('click', () => cameraInput.click());
+    cameraInput.addEventListener('change', () => {
+      const files = Array.from(cameraInput.files || []);
+      cameraInput.value = '';
+      if (files.length) addImageFiles(files);
+    });
     btnPhoto.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', () => {
       const files = Array.from(fileInput.files || []);
@@ -1121,20 +1565,44 @@
       if (files.length) addImageFiles(files);
     });
     attachRow.addEventListener('click', (e) => {
-      const b = e.target.closest('[data-rm]');
-      if (!b) return;
-      pendingImages.splice(Number(b.dataset.rm), 1);
-      renderAttachments();
-      updateSendBtn();
+      const rm = e.target.closest('[data-rm]');
+      if (rm) {
+        pendingImages.splice(Number(rm.dataset.rm), 1);
+        renderAttachments();
+        updateSendBtn();
+        return;
+      }
+      const cr = e.target.closest('[data-crop]');
+      if (cr) openCrop(Number(cr.dataset.crop));
     });
 
-    // 메시지 영역: 복사·재시도·사진 확대
+    // 사진 자르기 오버레이
+    cropCanvas.addEventListener('pointerdown', cropPointerDown);
+    cropCanvas.addEventListener('pointermove', cropPointerMove);
+    cropCanvas.addEventListener('pointerup', cropPointerUp);
+    cropCanvas.addEventListener('pointercancel', cropPointerUp);
+    el('cropReset').addEventListener('click', cropReset);
+    el('cropApply').addEventListener('click', applyCrop);
+    el('cropCancel').addEventListener('click', closeCrop);
+    el('cropClose').addEventListener('click', closeCrop);
+
+    // 메시지 영역: 복사·다시 풀기·북마크·재시도·사진 확대
     messagesEl.addEventListener('click', (e) => {
       const copyBtn = e.target.closest('[data-copy]');
       if (copyBtn) {
         const chat = getCurrentChat();
         const m = chat && chat.messages.find(x => x.id === copyBtn.dataset.copy);
         if (m) copyText(m.content || '').then(ok => toast(ok ? '답변을 복사했어' : '복사에 실패했어', 1500));
+        return;
+      }
+      const regenBtn = e.target.closest('[data-regen]');
+      if (regenBtn) {
+        regenerateAssistant(regenBtn.dataset.regen);
+        return;
+      }
+      const bmBtn = e.target.closest('[data-bookmark]');
+      if (bmBtn) {
+        toggleBookmark(bmBtn.dataset.bookmark);
         return;
       }
       const retryBtn = e.target.closest('[data-retry]');
@@ -1152,14 +1620,13 @@
 
     // 스크롤 고정
     chatScroll.addEventListener('scroll', () => { stickBottom = isNearBottom(); }, { passive: true });
+    window.addEventListener('resize', () => fitDisplayMath(messagesEl));
 
     // 환영 화면 예시
     el('examples').addEventListener('click', (e) => {
       const b = e.target.closest('.example');
       if (!b) return;
-      settings.subject = b.dataset.subject || 'calc';
-      saveSettings();
-      renderSubject();
+      setSubject(b.dataset.subject || 'calc');
       inputEl.value = b.dataset.text || '';
       autoGrow();
       updateSendBtn();
@@ -1167,18 +1634,45 @@
     });
     el('welcomeSettings').addEventListener('click', openSettings);
 
-    // 닫기 (드로어/설정)
+    // 닫기 (드로어/설정/북마크)
     document.addEventListener('click', (e) => {
       const c = e.target.closest('[data-close]');
       if (!c) return;
       if (c.dataset.close === 'drawer') closeDrawer();
       if (c.dataset.close === 'settings') closeSettings();
+      if (c.dataset.close === 'bookmark') closeBookmarkDetail();
     });
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
+      if (!cropModal.hidden) { closeCrop(); return; }
+      if (!bookmarkModal.hidden) { closeBookmarkDetail(); return; }
       if (!lightbox.hidden) { lightbox.hidden = true; lightboxImg.src = ''; return; }
       if (!settingsModal.hidden) { closeSettings(); return; }
       if (!drawerEl.hidden) closeDrawer();
+    });
+
+    // 드로어 탭·북마크
+    drawerEl.querySelectorAll('.dtab').forEach(t => {
+      t.addEventListener('click', () => { drawerTab = t.dataset.dtab; renderDrawer(); });
+    });
+    bmFiltersEl.addEventListener('click', (e) => {
+      const f = e.target.closest('.bm-filter');
+      if (!f) return;
+      bmFilter = f.dataset.bmfilter || 'all';
+      renderBookmarks();
+    });
+    bmListEl.addEventListener('click', (e) => {
+      const del = e.target.closest('[data-bmdel]');
+      if (del) { e.stopPropagation(); removeBookmark(del.dataset.bmdel); return; }
+      const open = e.target.closest('[data-bmopen]');
+      if (open) openBookmarkDetail(open.dataset.bmopen);
+    });
+    el('bmGoChat').addEventListener('click', goBookmarkChat);
+    el('bmRemove').addEventListener('click', () => {
+      if (!bmDetailId) return;
+      removeBookmark(bmDetailId);
+      closeBookmarkDetail();
+      toast('북마크를 뺐어', 1400);
     });
 
     // 대화 목록
@@ -1197,7 +1691,7 @@
         }
         saveChats();
         renderAll();
-        renderChatList();
+        renderDrawer();
         return;
       }
       const open = e.target.closest('[data-open]');
@@ -1210,7 +1704,6 @@
       currentId = null;
       try { localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_CURRENT); } catch (e) { /* ignore */ }
       renderAll();
-      renderChatList();
       closeDrawer();
       toast('대화 기록을 모두 지웠어');
     });
@@ -1225,6 +1718,7 @@
     setBase.addEventListener('input', () => { settings.baseUrl = setBase.value.trim() || DEFAULT_BASE; saveSettings(); });
     setMaxTokens.addEventListener('input', () => { settings.maxTokens = setMaxTokens.value.trim(); saveSettings(); });
     setEffortAll.addEventListener('change', () => { settings.effortAll = setEffortAll.checked; saveSettings(); });
+    setAutoModel.addEventListener('change', () => { settings.autoModel = setAutoModel.checked; saveSettings(); });
     el('btnTest').addEventListener('click', testConnection);
     el('btnAddModel').addEventListener('click', addCustomModel);
     setCustomModel.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomModel(); } });
@@ -1298,7 +1792,8 @@
     window.__cpa = {
       version: APP_VERSION,
       renderMarkdown: renderMarkdown,
-      state: () => ({ settings: settings, chats: chats, currentId: currentId }),
+      state: () => ({ settings: settings, chats: chats, currentId: currentId, bookmarks: bookmarks }),
+      cropState: () => crop ? { rect: Object.assign({}, crop.rect), dispW: crop.dispW, dispH: crop.dispH, iw: crop.iw, ih: crop.ih } : null,
     };
   }
 

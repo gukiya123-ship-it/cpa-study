@@ -15,7 +15,7 @@
 <link rel="icon" href="./icon-192.png">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
-<link rel="stylesheet" href="./styles.css?v=1">
+<link rel="stylesheet" href="./styles.css?v=1.1.0">
 </head>
 <body>
 <div class="app" id="app">
@@ -85,9 +85,13 @@
   <footer class="composer">
     <div class="attach-row" id="attachRow" hidden></div>
     <div class="composer-inner">
-      <button class="icon-btn round" id="btnPhoto" title="사진 첨부 (카메라·갤러리)" aria-label="사진 첨부">
+      <button class="icon-btn round" id="btnCamera" title="카메라 촬영" aria-label="카메라 촬영">
         <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.7l1.2-2h5.2l1.2 2h1.7A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.4" r="3.3"/></svg>
       </button>
+      <button class="icon-btn round" id="btnPhoto" title="갤러리 선택" aria-label="갤러리 선택">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.6"/><circle cx="9" cy="10" r="1.5"/><path d="M4.5 17l4.6-4 3.2 2.7 2.7-2.2 4.5 3.7"/></svg>
+      </button>
+      <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
       <input type="file" id="fileInput" accept="image/*" multiple hidden>
       <textarea id="input" rows="1" placeholder="문제 사진을 찍거나 질문을 입력해…" enterkeyhint="enter" autocomplete="off"></textarea>
       <button class="send-btn" id="btnSend" title="보내기" aria-label="보내기" disabled>
@@ -103,13 +107,26 @@
   <div class="drawer-backdrop" data-close="drawer"></div>
   <aside class="drawer-panel" role="dialog" aria-label="대화 목록">
     <div class="drawer-head">
-      <b>대화 목록</b>
+      <b>대화</b>
       <button class="icon-btn" data-close="drawer" aria-label="닫기">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
+    <div class="drawer-tabs" role="tablist" aria-label="드로어 보기">
+      <button class="dtab active" data-dtab="chats" role="tab" aria-selected="true">대화 목록</button>
+      <button class="dtab" data-dtab="bookmarks" role="tab" aria-selected="false">⭐ 북마크<span id="bmCount"></span></button>
+    </div>
     <button class="btn primary wide" id="drawerNew">＋ 새 대화</button>
     <div class="chat-list" id="chatList"></div>
+    <div class="bm-pane" id="bmPane" hidden>
+      <div class="bm-filters" id="bmFilters">
+        <button class="bm-filter active" data-bmfilter="all">전체</button>
+        <button class="bm-filter" data-bmfilter="calc">계산 3과목</button>
+        <button class="bm-filter" data-bmfilter="audit">회계감사</button>
+        <button class="bm-filter" data-bmfilter="free">자유 질문</button>
+      </div>
+      <div class="chat-list" id="bmList"></div>
+    </div>
     <div class="drawer-foot">
       <button class="btn ghost danger-text" id="btnClearAll">대화 기록 모두 지우기</button>
     </div>
@@ -163,6 +180,14 @@
 
       <div class="field row-field">
         <div>
+          <b>과목 바꿀 때 추천 모델 자동 전환</b>
+          <p class="hint">계산 3과목 → gpt-6.2-sol · high / 회계감사 → claude-sonnet-5-5 · medium. 바꾼 뒤 모델 칩으로 직접 바꿔도 돼.</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="setAutoModel"><span></span></label>
+      </div>
+
+      <div class="field row-field">
+        <div>
           <b>Claude 등에도 reasoning_effort 전송</b>
           <p class="hint">기본은 끔. 켜면 모든 모델에 보내고, 서버가 거부하면 자동으로 빼고 다시 보내.</p>
         </div>
@@ -178,10 +203,47 @@
       </div>
 
       <p class="about">
-        CPA 풀이 v1.0 · 최근 16개 메시지까지 문맥으로 보내.<br>
+        CPA 풀이 v1.1 · 최근 16개 메시지까지 문맥으로 보내.<br>
         예상 비용은 오픈럭스 최저 공개 단가(2026-12-23 기준)로 계산한 추정치야. 캐시 토큰은 입력가 10%로 계산.
       </p>
     </div>
+  </div>
+</div>
+
+<!-- 북마크 풀이 보기 -->
+<div class="modal" id="bookmarkModal" hidden>
+  <div class="modal-backdrop" data-close="bookmark"></div>
+  <div class="sheet" role="dialog" aria-label="북마크 풀이">
+    <div class="sheet-head">
+      <b>⭐ 오답노트</b>
+      <button class="icon-btn" data-close="bookmark" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body" id="bmDetailBody"></div>
+    <div class="bm-detail-foot">
+      <button class="btn ghost small" id="bmGoChat" type="button">대화로 이동</button>
+      <button class="btn ghost danger-text small" id="bmRemove" type="button">북마크 해제</button>
+    </div>
+  </div>
+</div>
+
+<!-- 사진 자르기 -->
+<div class="crop-modal" id="cropModal" hidden>
+  <div class="crop-head">
+    <span>문제 부분만 자르기</span>
+    <button class="icon-btn" id="cropClose" aria-label="취소">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="crop-stage" id="cropStage">
+    <canvas id="cropCanvas"></canvas>
+  </div>
+  <p class="crop-hint">파란 영역을 끌어 옮기거나 모서리를 늘여 문제 부분만 맞춰줘. 밖을 끌면 새로 골라져.</p>
+  <div class="crop-actions">
+    <button class="btn ghost small" id="cropReset" type="button">초기화</button>
+    <button class="btn ghost small" id="cropCancel" type="button">취소</button>
+    <button class="btn primary small" id="cropApply" type="button">적용</button>
   </div>
 </div>
 
@@ -196,6 +258,6 @@
 
 <script defer src="https://cdn.jsdelivr.net/npm/marked@18.4.4/lib/marked.umd.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
-<script defer src="./app.js?v=1"></script>
+<script defer src="./app.js?v=1.1.0"></script>
 </body>
 </html>

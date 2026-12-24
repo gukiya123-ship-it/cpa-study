@@ -1,11 +1,11 @@
 /* CPA 풀이 PWA 서비스 워커 — 앱 껍데기·CDN 라이브러리만 캐시하고 AI API는 절대 캐시하지 않는다 */
-const VERSION = 'cpa-study-v1.0.0';
+const VERSION = 'cpa-study-v1.1.0';
 const CACHE = 'cpa-study-' + VERSION;
 const SHELL = [
   './',
   './index.html',
-  './styles.css?v=1',
-  './app.js?v=1',
+  './styles.css?v=1.1.0',
+  './app.js?v=1.1.0',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
@@ -58,7 +58,7 @@ self.addEventListener('fetch', event => {
       return;
     }
     event.respondWith(
-      caches.match(req, { ignoreSearch: true }).then(hit => {
+      caches.match(req).then(hit => {
         const net = fetch(req).then(res => {
           if (res && res.ok) cachePut(req, res.clone());
           return res;
