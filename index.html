@@ -29,7 +29,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
-<link rel="stylesheet" href="./styles.css?v=1.2.0">
+<link rel="stylesheet" href="./styles.css?v=1.2.1">
 </head>
 <body>
 <div class="app" id="app">
@@ -112,12 +112,20 @@
           <b>회계감사</b><span>독립성 위협과 대응</span>
         </button>
       </div>
-      <p class="welcome-foot">사진은 보내기 전에 최대 1280px로 자동 압축돼.</p>
+      <p class="welcome-foot">사진은 보내기 전에 긴 변 1800px로 자동 선명화·압축돼.</p>
     </section>
     <div class="messages" id="messages"></div>
   </main>
 
   <footer class="composer">
+    <div class="enhance-bar" id="enhanceBar" hidden>
+      <div class="mini-seg eb-seg" id="enhanceBarSeg" role="group" aria-label="사진 보정 모드">
+        <button type="button" data-emode="auto" class="active" aria-pressed="true">선명화 ON</button>
+        <button type="button" data-emode="scan" aria-pressed="false">흑백 스캔</button>
+        <button type="button" data-emode="off" aria-pressed="false">원본</button>
+      </div>
+      <button class="eb-rot" id="enhanceRot" type="button" title="마지막 사진 90° 회전" aria-label="90도 회전">⟳ 90°</button>
+    </div>
     <div class="attach-row" id="attachRow" hidden></div>
     <div class="composer-inner">
       <button class="icon-btn round" id="btnMic" type="button" title="음성 질문" aria-label="음성 질문">
@@ -219,6 +227,16 @@
       </div>
 
       <div class="field">
+        <label>사진 자동 선명화</label>
+        <div class="mini-seg seg-wide" id="setEnhanceSeg" role="group" aria-label="사진 자동 선명화">
+          <button type="button" data-enhance="auto" class="active" aria-pressed="true">자동 선명 (권장)</button>
+          <button type="button" data-enhance="scan" aria-pressed="false">흑백 스캔</button>
+          <button type="button" data-enhance="off" aria-pressed="false">끄기</button>
+        </div>
+        <p class="hint">문제 사진을 찍거나 고르면 대비·글자 선명도를 자동으로 올려요. 긴 변 1800px 유지 · 첨부 후 미리보기 칩에서 원본/흑백 스캔으로 바로 바꿀 수 있어.</p>
+      </div>
+
+      <div class="field">
         <label>이번 달 사용 비용</label>
         <div id="setCostBox"></div>
       </div>
@@ -292,7 +310,7 @@
       </div>
 
       <p class="about">
-        CPA 풀이 v1.2 · 최근 16개 메시지까지 문맥으로 보내.<br>
+        CPA 풀이 v1.2.1 · 최근 16개 메시지까지 문맥으로 보내.<br>
         예상 비용은 오픈럭스 최저 공개 단가(2026-12-23 기준)로 계산한 추정치야. 캐시 토큰은 입력가 10%로 계산.
       </p>
     </div>
@@ -489,7 +507,7 @@
 
 <script defer src="https://cdn.jsdelivr.net/npm/marked@18.4.4/lib/marked.umd.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
-<script defer src="./data.js?v=1.2.0"></script>
-<script defer src="./app.js?v=1.2.0"></script>
+<script defer src="./data.js?v=1.2.1"></script>
+<script defer src="./app.js?v=1.2.1"></script>
 </body>
 </html>

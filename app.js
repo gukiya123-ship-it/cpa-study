@@ -6,7 +6,7 @@
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.2.1';
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
@@ -15,8 +15,12 @@
   const DEFAULT_BASE = 'https://api.openlux.ai/v1';
   const HISTORY_LIMIT = 16;      // 문맥으로 보낼 최근 메시지 수
   const MAX_IMAGES = 3;          // 메시지당 첨부 사진 수
-  const MAX_IMAGE_SIDE = 1280;   // 사진 리사이즈 최대 변
-  const CROP_QUALITY = 0.85;     // 잘라낸 사진 JPEG 품질
+  const MAX_IMAGE_SIDE = 1800;   // 사진 리사이즈 최대 변 (작은 숫자·첨자·분수선 보존)
+  const ENHANCE_QUALITY = 0.9;   // 보정·리사이즈 사진 JPEG 품질 (0.88~0.92)
+  const BASE_QUALITY = 0.92;     // 보정 전 원본(베이스) JPEG 품질
+  const CROP_QUALITY = 0.9;      // 잘라낸 사진 JPEG 품질
+  const ENHANCE_MODES = ['auto', 'scan', 'off']; // 자동 선명 / 흑백 스캔 / 원본
+  const ENHANCE_LABEL = { auto: '자동 선명 (권장)', scan: '흑백 스캔', off: '끄기' };
   const CACHE_RATE = 0.1;        // 캐시 토큰은 입력가의 10%로 추정
   const DAY_MS = 86400000;
   const DEFAULT_BUDGET = 2.0;    // 이번 달 예산 기본값 (USD)
@@ -85,6 +89,7 @@
       theme: 'light',       // 'light' | 'dark' | 'system'
       fontSize: 'normal',   // 'small' | 'normal' | 'large'
       mode: '',             // '' | 'grade' | 'hint'
+      enhance: 'auto',      // 사진 자동 선명화 기본값: 'auto' | 'scan' | 'off'
     };
   }
 
@@ -101,6 +106,7 @@
   if (settings.theme !== 'dark' && settings.theme !== 'system') settings.theme = 'light';
   if (['small', 'normal', 'large'].indexOf(settings.fontSize) === -1) settings.fontSize = 'normal';
   if (settings.mode !== 'grade' && settings.mode !== 'hint') settings.mode = '';
+  if (ENHANCE_MODES.indexOf(settings.enhance) === -1) settings.enhance = 'auto';
 
   function saveSettings() {
     try { localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); } catch (e) { /* ignore */ }
@@ -216,7 +222,9 @@
   }
 
   let streaming = null;       // { chatId, msgId, ctrl }
-  let pendingImages = [];     // dataURL[]
+  let pendingImages = [];     // { id, base, baseW, baseH, mode, rot, url, width, height, ms }[]
+  let enhanceBusy = false;    // 보정 재처리 중 중복 탭 방지
+  let rotateBusy = false;     // 회전 중복 탭 방지
   let stickBottom = true;
   let toastTimer = null;
   let lastStreamSave = 0;
@@ -262,6 +270,9 @@
   const keyCard = el('keyCard');
   const messagesEl = el('messages');
   const attachRow = el('attachRow');
+  const enhanceBar = el('enhanceBar');
+  const enhanceBarSeg = el('enhanceBarSeg');
+  const enhanceRot = el('enhanceRot');
   const fileInput = el('fileInput');
   const cameraInput = el('cameraInput');
   const inputEl = el('input');
@@ -374,6 +385,12 @@
     if (seg) seg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.theme === (settings.theme || 'light')));
     const fseg = el('fontSeg');
     if (fseg) fseg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.font === (settings.fontSize || 'normal')));
+    const eseg = el('setEnhanceSeg');
+    if (eseg) eseg.querySelectorAll('button').forEach(b => {
+      const on = b.dataset.enhance === normalizeEnhanceMode(settings.enhance);
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
   }
 
   /* ───────────────────────── 풀이 모드 (채점 · 힌트만) ───────────────────────── */
@@ -888,13 +905,28 @@
     btnSend.disabled = !(inputEl.value.trim() || pendingImages.length);
   }
   function renderAttachments() {
-    if (!pendingImages.length) { attachRow.hidden = true; attachRow.innerHTML = ''; return; }
+    if (!pendingImages.length) {
+      attachRow.hidden = true; attachRow.innerHTML = '';
+      if (enhanceBar) enhanceBar.hidden = true;
+      return;
+    }
     attachRow.hidden = false;
-    attachRow.innerHTML = pendingImages.map((u, i) =>
-      `<div class="attach-item"><img src="${u}" alt="첨부 ${i + 1}" data-crop="${i}" title="눌러서 문제 부분만 자르기">` +
+    attachRow.innerHTML = pendingImages.map((it, i) =>
+      `<div class="attach-item" data-mode="${it.mode}"><img src="${it.url}" alt="첨부 ${i + 1}" data-crop="${i}" title="눌러서 문제 부분만 자르기">` +
       `<button class="att-crop" type="button" data-crop="${i}" aria-label="자르기" title="자르기"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 2v16h16M2 6h16v16"/></svg></button>` +
       `<button class="att-rm" type="button" data-rm="${i}" aria-label="사진 빼기">✕</button></div>`
     ).join('');
+    if (enhanceBar) {
+      enhanceBar.hidden = false;
+      const last = pendingImages[pendingImages.length - 1];
+      const m = last.mode;
+      enhanceBarSeg.querySelectorAll('button').forEach(b => {
+        const on = b.dataset.emode === m;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      enhanceRot.title = '마지막 사진 90° 회전';
+    }
   }
 
   function loadImage(url) {
@@ -914,7 +946,329 @@
     });
   }
 
-  async function fileToCompressedDataURL(file) {
+  /* ───────────────────────── 사진 자동 선명화 (v1.2.1) ─────────────────────────
+   * 순수 JS Canvas 픽셀 연산만 사용 (외부 라이브러리 0개)
+   *  1) 오토 레벨: 채널별 하위 1% ~ 상위 99% 를 0~255 로 펼쳐 어두운 조명·노란 형광등·그림자 보정
+   *  2) 언샤프 마스크: 휘도 3×3 가우시안 블러 기반 샤프닝 (임계값으로 노이즈 과증폭 방지)
+   *  3) 흑백 스캔(scan): 오츠(Otsu) 임계 + 부드러운 이진화로 종이 흰색·글씨 진한 검정
+   *  4) 해상도: 긴 변 최대 1800px 유지, JPEG 0.9
+   */
+  function normalizeEnhanceMode(m) {
+    return (m === 'scan' || m === 'off') ? m : 'auto';
+  }
+  function clampByte(v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+
+  // 1) 오토 레벨(퍼센타일 스트레치) — 1% / 99% 히스토그램 백분위를 0 / 255로
+  //    lumOut을 주면 레벨 적용과 동시에 휘도 배열도 채운다 (다음 언샤프 단계에서 재사용)
+  function applyAutoLevels(data, lumOut) {
+    const histR = new Uint32Array(256), histG = new Uint32Array(256), histB = new Uint32Array(256);
+    const n = data.length >> 2;
+    const stepPx = n > 1800000 ? 2 : 1; // 아주 큰 사진만 2px 간격 샘플
+    let cnt = 0;
+    for (let i = 0; i < data.length; i += 4 * stepPx) {
+      histR[data[i]]++; histG[data[i + 1]]++; histB[data[i + 2]]++; cnt++;
+    }
+    const hists = [histR, histG, histB];
+    const luts = [];
+    for (let c = 0; c < 3; c++) {
+      const h = hists[c];
+      const loTarget = cnt * 0.01, hiTarget = cnt * 0.99;
+      let acc = 0, lo = 0, hi = 255;
+      for (let v = 0; v < 256; v++) { acc += h[v]; if (acc >= loTarget) { lo = v; break; } }
+      acc = 0;
+      for (let v = 0; v < 256; v++) { acc += h[v]; if (acc >= hiTarget) { hi = v; break; } }
+      if (hi - lo < 12) { lo = 0; hi = 255; } // 이미 전 범위이거나 거의 단색이면 손대지 않음
+      else { lo = Math.max(0, lo - 1); hi = Math.min(255, hi + 1); }
+      const range = Math.max(1, hi - lo);
+      const lut = new Uint8Array(256);
+      for (let v = 0; v < 256; v++) lut[v] = clampByte(Math.round((v - lo) * 255 / range));
+      luts.push(lut);
+    }
+    const lr = luts[0], lg = luts[1], lb = luts[2];
+    if (lumOut) {
+      for (let p = 0, i = 0; p < n; p++, i += 4) {
+        const r = lr[data[i]], g = lg[data[i + 1]], b = lb[data[i + 2]];
+        data[i] = r; data[i + 1] = g; data[i + 2] = b;
+        lumOut[p] = (r * 77 + g * 150 + b * 29 + 128) >> 8;
+      }
+    } else {
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = lr[data[i]]; data[i + 1] = lg[data[i + 1]]; data[i + 2] = lb[data[i + 2]];
+      }
+    }
+  }
+
+  // 2) 언샤프 마스크 — 휘도 채널의 3×3 가우시안 [1 2 1; 2 4 2; 1 2 1]/16 블러와의 차이를 보정
+  function applyUnsharpMaskLuma(data, w, h, amount, threshold, lumIn) {
+    const n = w * h;
+    if (n < 9) return;
+    const lum = lumIn || new Uint8Array(n);
+    const blur = new Uint8Array(n);
+    if (!lumIn) {
+      for (let p = 0, i = 0; p < n; p++, i += 4) {
+        lum[p] = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29 + 128) >> 8;
+      }
+    }
+    for (let y = 1; y < h - 1; y++) {
+      const row = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const p = row + x;
+        blur[p] = (lum[p - w - 1] + 2 * lum[p - w] + lum[p - w + 1] +
+                   2 * lum[p - 1] + 4 * lum[p] + 2 * lum[p + 1] +
+                   lum[p + w - 1] + 2 * lum[p + w] + lum[p + w + 1] + 8) >> 4;
+      }
+    }
+    // 가장자리 1px은 블러 = 원본 (차이 0 → 그대로)
+    for (let x = 0; x < w; x++) { blur[x] = lum[x]; blur[(h - 1) * w + x] = lum[(h - 1) * w + x]; }
+    for (let y = 0; y < h; y++) { blur[y * w] = lum[y * w]; blur[y * w + w - 1] = lum[y * w + w - 1]; }
+    for (let p = 0, i = 0; p < n; p++, i += 4) {
+      let d = lum[p] - blur[p];
+      if (d > threshold) d -= threshold;
+      else if (d < -threshold) d += threshold;
+      else continue; // 미세한 노이즈는 그대로 둠
+      let delta = (d * amount) | 0;
+      if (delta > 48) delta = 48; else if (delta < -48) delta = -48;
+      data[i] = data[i] + delta; data[i + 1] = data[i + 1] + delta; data[i + 2] = data[i + 2] + delta;
+    }
+  }
+
+  // 3-0) 조명 펑탄화(흑백 스캔용): 블록별 종이 밝기를 추정해 그림자·그라디언트를 나눗셈으로 제거
+  function flattenIlluminationGray(data, w, h) {
+    const block = Math.max(10, Math.round(Math.min(w, h) / 60)); // 1200×1600 → 20px: 그림자 기울기를 쫓아감
+    const bw = Math.ceil(w / block), bh = Math.ceil(h / block);
+    const grid = new Float32Array(bw * bh);
+    for (let by = 0; by < bh; by++) {
+      const y0 = by * block, y1 = Math.min(h, y0 + block);
+      for (let bx = 0; bx < bw; bx++) {
+        const x0 = bx * block, x1 = Math.min(w, x0 + block);
+        let sum = 0, mx = 0, cnt = 0;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const i = (y * w + x) * 4;
+            const l = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+            sum += l; if (l > mx) mx = l; cnt++;
+          }
+        }
+        const mean = sum / Math.max(1, cnt);
+        const mid = (mean + mx) / 2; // 종이(밝은 쪽) 픽셀만 골라 평균
+        let psum = 0, pcnt = 0;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const i = (y * w + x) * 4;
+            const l = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+            if (l >= mid) { psum += l; pcnt++; }
+          }
+        }
+        grid[by * bw + bx] = Math.max(8, pcnt ? psum / pcnt : mean);
+      }
+    }
+    // 블록 격자 3×3 가우시안 스무딩
+    const sm = new Float32Array(bw * bh);
+    for (let by = 0; by < bh; by++) {
+      for (let bx = 0; bx < bw; bx++) {
+        let acc = 0, wsum = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = by + dy; if (yy < 0 || yy >= bh) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = bx + dx; if (xx < 0 || xx >= bw) continue;
+            const wt = (dx === 0 ? 2 : 1) * (dy === 0 ? 2 : 1);
+            acc += grid[yy * bw + xx] * wt; wsum += wt;
+          }
+        }
+        sm[by * bw + bx] = acc / wsum;
+      }
+    }
+    // 픽셀별 바이리니어 보간 배경으로 나눗셈 → 0~255 정규화 그레이스케일
+    for (let y = 0; y < h; y++) {
+      const fy = (y + 0.5) / block - 0.5;
+      const gy0 = Math.max(0, Math.min(bh - 1, Math.floor(fy)));
+      const gy1 = Math.min(bh - 1, gy0 + 1);
+      const ty = Math.max(0, Math.min(1, fy - gy0));
+      for (let x = 0; x < w; x++) {
+        const fx = (x + 0.5) / block - 0.5;
+        const gx0 = Math.max(0, Math.min(bw - 1, Math.floor(fx)));
+        const gx1 = Math.min(bw - 1, gx0 + 1);
+        const tx = Math.max(0, Math.min(1, fx - gx0));
+        const b00 = sm[gy0 * bw + gx0], b10 = sm[gy0 * bw + gx1], b01 = sm[gy1 * bw + gx0], b11 = sm[gy1 * bw + gx1];
+        const bg = (b00 * (1 - tx) + b10 * tx) * (1 - ty) + (b01 * (1 - tx) + b11 * tx) * ty;
+        const i = (y * w + x) * 4;
+        const l = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+        const v = clampByte(Math.round(255 * l / Math.max(8, bg)));
+        data[i] = v; data[i + 1] = v; data[i + 2] = v;
+      }
+    }
+  }
+
+  // 가벼운 3×3 박스 블러 2회 (스캔 모드 노이즈 억제, 그레이스케일) — 노이즈 표준편차를 약 1/9로
+  function boxBlurGray(data, w, h) {
+    const n = w * h;
+    const src = new Uint8Array(n);
+    for (let p = 0, i = 0; p < n; p++, i += 4) src[p] = data[i];
+    for (let pass = 0; pass < 2; pass++) {
+      for (let p = 0, i = 0; p < n; p++, i += 4) src[p] = data[i];
+      for (let y = 1; y < h - 1; y++) {
+        const row = y * w;
+        for (let x = 1; x < w - 1; x++) {
+          const p = row + x;
+          const v = ((src[p - w - 1] + src[p - w] + src[p - w + 1] + src[p - 1] + src[p] + src[p + 1] + src[p + w - 1] + src[p + w] + src[p + w + 1] + 4) / 9) | 0;
+          const i = p * 4;
+          data[i] = v; data[i + 1] = v; data[i + 2] = v;
+        }
+      }
+      // 가장자리 1px은 바로 안쪽 픽셀 값으로 (가장자리 노이즈 제거)
+      for (let x = 0; x < w; x++) {
+        const top = (w + x) * 4, bot = ((h - 2) * w + x) * 4;
+        data[x * 4] = data[top]; data[x * 4 + 1] = data[top + 1]; data[x * 4 + 2] = data[top + 2];
+        const bl = ((h - 1) * w + x) * 4;
+        data[bl] = data[bot]; data[bl + 1] = data[bot + 1]; data[bl + 2] = data[bot + 2];
+      }
+      for (let y = 0; y < h; y++) {
+        const l = (y * w) * 4, l2 = (y * w + 1) * 4, r = (y * w + w - 1) * 4, r2 = (y * w + w - 2) * 4;
+        data[l] = data[l2]; data[l + 1] = data[l2 + 1]; data[l + 2] = data[l2 + 2];
+        data[r] = data[r2]; data[r + 1] = data[r2 + 1]; data[r + 2] = data[r2 + 2];
+      }
+    }
+  }
+
+  // 3) 흑백 스캔 — 오츠 임계값 + 소프트 이진화 (배경 흰색, 글씨 진한 검정)
+  function applyScanLook(data) {
+    const n = data.length >> 2;
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < data.length; i += 4) {
+      hist[(data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29 + 128) >> 8]++;
+    }
+    let sum = 0;
+    for (let v = 0; v < 256; v++) sum += v * hist[v];
+    let sumB = 0, wB = 0, best = -1, thr = 128;
+    for (let v = 0; v < 256; v++) {
+      wB += hist[v];
+      if (!wB) continue;
+      const wF = n - wB;
+      if (!wF) break;
+      sumB += v * hist[v];
+      const mB = sumB / wB, mF = (sum - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > best) { best = between; thr = v; }
+    }
+    if (thr < 48) thr = 128; // 임계가 한쪽으로 쏠리면 기본값
+    const soft = 24, loT = thr - soft, hiT = thr + soft;
+    const INK = 26;
+    for (let i = 0; i < data.length; i += 4) {
+      const y = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29 + 128) >> 8;
+      let v;
+      if (y >= hiT) v = 255;
+      else if (y <= loT) v = INK;
+      else v = Math.round(255 - (255 - INK) * (y - loT) / (2 * soft));
+      data[i] = v; data[i + 1] = v; data[i + 2] = v;
+    }
+  }
+
+  // 스캔 결과 고립된 점(소금·후추 노이즈) 제거 — 주변 8픽셀에 같은 색이 1개 이하인 픽셀만 뒤집기
+  function despeckleScan(data, w, h) {
+    const n = w * h;
+    const ink = new Uint8Array(n);
+    for (let p = 0, i = 0; p < n; p++, i += 4) ink[p] = data[i] < 128 ? 1 : 0;
+    for (let y = 1; y < h - 1; y++) {
+      const row = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const p = row + x;
+        const nb = ink[p - 1] + ink[p + 1] + ink[p - w] + ink[p + w] + ink[p - w - 1] + ink[p - w + 1] + ink[p + w - 1] + ink[p + w + 1];
+        if (ink[p] === 1 && nb <= 1) {
+          data[p * 4] = 255; data[p * 4 + 1] = 255; data[p * 4 + 2] = 255;
+        } else if (ink[p] === 0 && nb >= 7) {
+          data[p * 4] = 26; data[p * 4 + 1] = 26; data[p * 4 + 2] = 26;
+        }
+      }
+    }
+  }
+
+  function enhanceImageData(imageData, mode) {
+    const data = imageData.data, w = imageData.width, h = imageData.height;
+    const m = normalizeEnhanceMode(mode);
+    if (m === 'off') return imageData;
+    if (m === 'scan') {
+      flattenIlluminationGray(data, w, h); // 그림자·그라디언트 평탄화
+      boxBlurGray(data, w, h);            // 노이즈 억제
+      const lumScan = new Uint8Array(w * h);
+      applyAutoLevels(data, lumScan);
+      applyUnsharpMaskLuma(data, w, h, 0.55, 3, lumScan);
+      applyScanLook(data);
+      despeckleScan(data, w, h);
+      return imageData;
+    }
+    const lum = new Uint8Array(w * h);
+    applyAutoLevels(data, lum);
+    applyUnsharpMaskLuma(data, w, h, 0.7, 3, lum);
+    return imageData;
+  }
+
+  // 문서 사진 자동 선명화: 긴 변 1800px 로 맞춰 캔버스에 그린 뒤 모드별 보정 → JPEG 0.9 dataURL
+  async function enhanceDocumentImage(source, mode) {
+    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    let img = source;
+    if (typeof source === 'string') img = await loadImage(source);
+    if (!img) throw new Error('사진을 읽지 못했어');
+    const w0 = img.naturalWidth || img.width || 0;
+    const h0 = img.naturalHeight || img.height || 0;
+    if (!w0 || !h0) throw new Error('사진 크기를 읽지 못했어');
+    const m = normalizeEnhanceMode(mode);
+    let c, ctx;
+    if (img.tagName === 'CANVAS' && Math.max(w0, h0) <= MAX_IMAGE_SIDE) {
+      // 이미 1800px 이하 캔버스면 그대로 재사용 (복사 한 번 절약)
+      c = img;
+      ctx = c.getContext('2d');
+    } else {
+      const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(w0, h0));
+      const w = Math.max(1, Math.round(w0 * scale));
+      const h = Math.max(1, Math.round(h0 * scale));
+      c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+    }
+    if (m !== 'off') {
+      const idata = ctx.getImageData(0, 0, c.width, c.height);
+      enhanceImageData(idata, m);
+      ctx.putImageData(idata, 0, 0);
+    }
+    const dataUrl = c.toDataURL('image/jpeg', ENHANCE_QUALITY);
+    const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    return { dataUrl: dataUrl, width: c.width, height: c.height, mode: m, ms: Math.round((t1 - t0) * 10) / 10 };
+  }
+
+  // 비율 유지 리사이즈 캔버스 + JPEG dataURL (보정 전 베이스)
+  function resizedJpegDataUrl(source, w0, h0, quality) {
+    const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(w0, h0));
+    const w = Math.max(1, Math.round(w0 * scale));
+    const h = Math.max(1, Math.round(h0 * scale));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(source, 0, 0, w, h);
+    return { dataUrl: c.toDataURL('image/jpeg', quality), width: w, height: h, canvas: c };
+  }
+
+  async function rotateDataUrl(dataUrl, deg) {
+    const img = await loadImage(dataUrl);
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    const swap = (deg % 180) !== 0;
+    const c = document.createElement('canvas');
+    c.width = swap ? ih : iw;
+    c.height = swap ? iw : ih;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.rotate(deg * Math.PI / 180);
+    ctx.drawImage(img, -iw / 2, -ih / 2);
+    return { dataUrl: c.toDataURL('image/jpeg', ENHANCE_QUALITY), width: c.width, height: c.height };
+  }
+
+  async function fileToBaseDataURL(file) {
     if (!file || !/^image\//.test(file.type || '')) throw new Error('이미지 파일만 넣을 수 있어');
     if (file.size > 25 * 1024 * 1024) throw new Error('사진이 너무 커 (최대 25MB)');
     const url = URL.createObjectURL(file);
@@ -923,26 +1277,79 @@
       const w0 = img.naturalWidth || img.width;
       const h0 = img.naturalHeight || img.height;
       if (!w0 || !h0) throw new Error('사진 크기를 읽지 못했어');
-      const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(w0, h0));
-      // 이미 작은 PNG/JPEG/WebP는 원본 그대로 (글자 선명하게)
-      if (scale === 1 && file.size <= 500 * 1024 && /^image\/(png|jpeg|webp)$/.test(file.type)) {
-        return await blobToDataURL(file);
+      const mode = normalizeEnhanceMode(settings.enhance);
+      // 보정 끄기 + 작은 원본 파일은 재압축 없이 그대로
+      if (mode === 'off' && Math.max(w0, h0) <= MAX_IMAGE_SIDE && file.size <= 500 * 1024 && /^image\/(png|jpeg|webp)$/.test(file.type)) {
+        return { dataUrl: await blobToDataURL(file), width: w0, height: h0, canvas: null };
       }
-      const w = Math.max(1, Math.round(w0 * scale));
-      const h = Math.max(1, Math.round(h0 * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = w; canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, w, h);
-      ctx.drawImage(img, 0, 0, w, h);
-      const q = file.type === 'image/png' ? 0.88 : 0.82;
-      const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', q));
-      if (!blob) throw new Error('사진 변환에 실패했어');
-      return await blobToDataURL(blob);
+      return resizedJpegDataUrl(img, w0, h0, BASE_QUALITY);
     } finally {
       URL.revokeObjectURL(url);
     }
+  }
+
+  // 첨부 항목 1장 = { base(보정 전 리사이즈 원본), mode, rot, url(보정·회전 후 실제 전송본) }
+  // sourceCanvas가 있으면 베이스 dataURL을 다시 디코딩하지 않고 바로 그 캔버스로 보정한다.
+  async function createPendingEntry(baseDataUrl, width, height, mode, sourceCanvas) {
+    const m = normalizeEnhanceMode(mode === undefined ? settings.enhance : mode);
+    const entry = { id: uid(), base: baseDataUrl, baseW: width, baseH: height, mode: m, rot: 0, url: baseDataUrl, width: width, height: height, ms: 0 };
+    if (m !== 'off') {
+      const src = sourceCanvas || await loadImage(baseDataUrl);
+      const r = await enhanceDocumentImage(src, m);
+      entry.url = r.dataUrl; entry.width = r.width; entry.height = r.height; entry.ms = r.ms;
+    }
+    return entry;
+  }
+
+  async function rederivePendingEntry(entry) {
+    if (entry.mode === 'off') {
+      entry.url = entry.base; entry.width = entry.baseW; entry.height = entry.baseH; entry.ms = 0;
+    } else {
+      const img = await loadImage(entry.base);
+      const r = await enhanceDocumentImage(img, entry.mode);
+      entry.url = r.dataUrl; entry.width = r.width; entry.height = r.height; entry.ms = r.ms;
+    }
+    if (entry.rot) {
+      const rr = await rotateDataUrl(entry.url, entry.rot);
+      entry.url = rr.dataUrl; entry.width = rr.width; entry.height = rr.height;
+    }
+    return entry;
+  }
+
+  // 미리보기 칩의 모드 전환: 대기 중인 사진 모두에 적용
+  async function setPendingModeAll(mode) {
+    const m = normalizeEnhanceMode(mode);
+    if (enhanceBusy || !pendingImages.length) return;
+    enhanceBusy = true;
+    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    try {
+      for (const entry of pendingImages) {
+        entry.mode = m;
+        await rederivePendingEntry(entry);
+      }
+      renderAttachments();
+      const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const label = m === 'scan' ? '흑백 스캔' : (m === 'off' ? '원본' : '선명화 ON');
+      toast(label + ' 적용 · ' + (Math.round(t1 - t0) / 1000).toFixed(2) + '초', 1500);
+    } catch (e) {
+      toast(e.message || '사진 보정에 실패했어', 1800);
+    } finally { enhanceBusy = false; }
+  }
+
+  // 마지막 사진 90° 회전 (시계 방향) — 보정된 현재 사진을 그대로 돌려 빠르게
+  async function rotateLastPending() {
+    if (rotateBusy || !pendingImages.length) return;
+    rotateBusy = true;
+    try {
+      const entry = pendingImages[pendingImages.length - 1];
+      const r = await rotateDataUrl(entry.url, 90);
+      entry.url = r.dataUrl; entry.width = r.width; entry.height = r.height;
+      entry.rot = (entry.rot + 90) % 360;
+      renderAttachments();
+      toast('90° 회전했어', 1200);
+    } catch (e) {
+      toast('회전에 실패했어', 1600);
+    } finally { rotateBusy = false; }
   }
 
   async function addImageFiles(fileList) {
@@ -952,8 +1359,9 @@
     if (files.length > room) toast('사진은 최대 ' + MAX_IMAGES + '장까지라 ' + room + '장만 넣었어');
     for (const f of files.slice(0, room)) {
       try {
-        const dataUrl = await fileToCompressedDataURL(f);
-        pendingImages.push(dataUrl);
+        const base = await fileToBaseDataURL(f);
+        const entry = await createPendingEntry(base.dataUrl, base.width, base.height, normalizeEnhanceMode(settings.enhance), base.canvas);
+        pendingImages.push(entry);
       } catch (e) {
         toast(e.message || '사진을 넣지 못했어');
       }
@@ -964,7 +1372,7 @@
 
   /* ───────────────────────── 사진 자르기 (문제 영역만) ───────────────────────── */
   function openCrop(idx) {
-    const src = pendingImages[idx];
+    const src = pendingImages[idx] && pendingImages[idx].url;
     if (!src) return;
     cropModal.hidden = false;
     loadImage(src).then(img => {
@@ -1134,7 +1542,10 @@
     let dataUrl;
     try { dataUrl = await blobToDataURL(blob); } catch (err) { toast('자르기에 실패했어'); return; }
     if (pendingImages[idx] === undefined) { closeCrop(); return; }
-    pendingImages[idx] = dataUrl;
+    const entry = pendingImages[idx];
+    // 자른 결과가 새 원본이 됨 (현재 보정이 이미 적용된 픽셀). 모드 표시는 유지하고 재보정하지 않음
+    entry.base = dataUrl; entry.baseW = ow; entry.baseH = oh; entry.rot = 0;
+    entry.url = dataUrl; entry.width = ow; entry.height = oh;
     closeCrop();
     renderAttachments();
     updateSendBtn();
@@ -1361,7 +1772,7 @@
   function sendCurrent() {
     if (streaming) return;
     const text = inputEl.value.trim();
-    const images = pendingImages.slice();
+    const images = pendingImages.map(it => it.url);
     if (!text && !images.length) return;
     if (!settings.apiKey || !settings.apiKey.trim()) {
       toast('설정에서 API 키를 먼저 넣어줘');
@@ -1871,6 +2282,13 @@
     renderDisplaySettings();
     renderCostUI();
   }
+  // 설정 화면의 '사진 자동 선명화' 기본값 (자동 선명 / 흑백 스캔 / 끄기)
+  function setEnhanceMode(m) {
+    settings.enhance = normalizeEnhanceMode(m);
+    saveSettings();
+    renderDisplaySettings();
+    toast('사진 자동 선명화: ' + ENHANCE_LABEL[settings.enhance], 1500);
+  }
 
   /* ───────────────────────── 비용 대시보드 ───────────────────────── */
   function costDashboardHTML() {
@@ -2082,24 +2500,18 @@
     camMsg.textContent = '';
     camFallbackPanel.hidden = true;
   }
-  function captureFromVideo() {
+  async function captureFromVideo() {
     if (!camStream) return;
     const w0 = camVideo.videoWidth, h0 = camVideo.videoHeight;
     if (!w0 || !h0) { toast('카메라 영상이 아직 준비 안 됐어. 잠시 뒤 다시 눌러줘', 1800); return; }
-    const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(w0, h0));
-    const w = Math.max(1, Math.round(w0 * scale));
-    const h = Math.max(1, Math.round(h0 * scale));
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(camVideo, 0, 0, w, h);
-    let dataUrl;
-    try { dataUrl = c.toDataURL('image/jpeg', CROP_QUALITY); } catch (e) { toast('촬영에 실패했어', 1600); return; }
+    let base;
+    try { base = resizedJpegDataUrl(camVideo, w0, h0, BASE_QUALITY); } catch (e) { toast('촬영에 실패했어', 1600); return; }
     closeLiveCamera();
     if (pendingImages.length >= MAX_IMAGES) { toast('사진은 한 번에 최대 ' + MAX_IMAGES + '장까지'); return; }
-    pendingImages.push(dataUrl);
+    try {
+      const entry = await createPendingEntry(base.dataUrl, base.width, base.height, normalizeEnhanceMode(settings.enhance), base.canvas);
+      pendingImages.push(entry);
+    } catch (e) { toast(e.message || '촬영에 실패했어', 1600); return; }
     renderAttachments();
     updateSendBtn();
     openCrop(pendingImages.length - 1);
@@ -2648,7 +3060,7 @@
       if (d.settings && typeof d.settings === 'object') {
         const keepKey = settings.apiKey;
         const inS = d.settings;
-        ['model', 'effort', 'subject', 'customModels', 'maxTokens', 'effortAll', 'autoModel', 'noEffortModels', 'noUsageModels', 'theme', 'fontSize', 'mode', 'baseUrl'].forEach(k => {
+        ['model', 'effort', 'subject', 'customModels', 'maxTokens', 'effortAll', 'autoModel', 'noEffortModels', 'noUsageModels', 'theme', 'fontSize', 'mode', 'baseUrl', 'enhance'].forEach(k => {
           if (inS[k] !== undefined) settings[k] = inS[k];
         });
         if (inS.apiKey && !keepKey) settings.apiKey = inS.apiKey;
@@ -2659,6 +3071,7 @@
         if (settings.theme !== 'dark' && settings.theme !== 'system') settings.theme = 'light';
         if (['small', 'normal', 'large'].indexOf(settings.fontSize) === -1) settings.fontSize = 'normal';
         if (settings.mode !== 'grade' && settings.mode !== 'hint') settings.mode = '';
+        if (ENHANCE_MODES.indexOf(settings.enhance) === -1) settings.enhance = 'auto';
       }
       if (!currentId || !chats.some(c => c.id === currentId)) {
         currentId = chats.length ? chats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id : null;
@@ -2807,6 +3220,12 @@
       const cr = e.target.closest('[data-crop]');
       if (cr) openCrop(Number(cr.dataset.crop));
     });
+    // 사진 보정 미리보기 칩 (선명화 ON / 흑백 스캔 / 원본) + 90° 회전
+    enhanceBarSeg.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-emode]');
+      if (b) setPendingModeAll(b.dataset.emode);
+    });
+    enhanceRot.addEventListener('click', rotateLastPending);
 
     // 사진 자르기 오버레이
     cropCanvas.addEventListener('pointerdown', cropPointerDown);
@@ -3022,6 +3441,10 @@
       const b = e.target.closest('button[data-font]');
       if (b) setFontSizeMode(b.dataset.font);
     });
+    el('setEnhanceSeg').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-enhance]');
+      if (b) setEnhanceMode(b.dataset.enhance);
+    });
 
     // 비용 대시보드 예산 저장 (매번 다시 그려지므로 위임)
     el('setCostBox').addEventListener('click', (e) => {
@@ -3221,6 +3644,9 @@
       calcEval: calcEval,
       timer: () => ({ running: timer.running, visible: timer.visible, elapsed: timerElapsed() }),
       dueCount: dueCount,
+      enhanceDocumentImage: enhanceDocumentImage,
+      enhanceImageData: enhanceImageData,
+      pending: () => pendingImages.map(it => ({ id: it.id, mode: it.mode, rot: it.rot, width: it.width, height: it.height, ms: it.ms, url: it.url, base: it.base })),
     };
   }
 

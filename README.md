@@ -1,17 +1,18 @@
 # CPA 풀이 — 초경량 CPA 문제 풀이 AI 채팅 PWA
 
 문제 사진을 찍어 올리면 풀이 과정과 LaTeX 수식을 풀어주는 모바일 퍼스트 PWA (프레임워크·빌드 없음).
-GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.0)
+GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.1)
 
-## 핵심 기능 (v1.2)
+## 핵심 기능 (v1.2.1)
 - **모델 프리셋 칩**: `gpt-6.2-sol`(기본) · `gpt-6.3-astra` · `claude-sonnet-5-5` · `claude-opus-5-6` · `claude-haiku-5-5` + 설정에서 모델 ID 직접 추가
 - **추론 강도(reasoning_effort)**: 끔 / low / medium / high (기본 high). GPT 계열에만 보내고, 서버가 거부하면 자동으로 빼고 재시도
 - **과목 모드**: 계산 3과목(중급회계·재무관리·원가) / 회계감사 / 자유 질문 — 짧은 시스템 프롬프트(~60토큰)만 전송, 과목을 바꾸면 추천 모델·추론 강도 자동 전환(설정에서 끄기 가능)
 - **사진 첨부(Vision)** — v1.2에서 Android WebAPK 호환 재작성:
-  - **카메라(📷)**: 누르면 **인앱 실시간 카메라**(`getUserMedia({ video: { facingMode: { ideal: 'environment' } } })`)가 바로 열리고, 큰 셔터로 찍으면 최대 1280px JPEG(0.85)로 캔버스에 담아 첨부 후 **문제 영역 자르기 모달이 자동으로** 열림. 카메라 스트림은 촬영·닫기 즉시 `track.stop()`으로 해제.
+  - **카메라(📷)**: 누르면 **인앱 실시간 카메라**(`getUserMedia({ video: { facingMode: { ideal: 'environment' } } })`)가 바로 열리고, 큰 셔터로 찍으면 긴 변 최대 1800px JPEG(0.9)로 캔버스에 담아 자동 선명화 후 첨부되고 **문제 영역 자르기 모달이 자동으로** 열림. 카메라 스트림은 촬영·닫기 즉시 `track.stop()`으로 해제.
   - 인앱 카메라가 없거나 권한이 거부되면 **native `<label for="cameraInput">` + visually-hidden `<input type="file" accept="image/*" capture="environment">`**(`display:none` 아님, `multiple` 없음)로 시스템 카메라를 열 수 있게 폴백 + 안내.
-  - **갤러리(🖼)**: native `<label for="fileInput">` + `multiple` 파일 입력. 클립보드 붙여넣기, 최대 3장, 최대 1280px JPEG 압축.
-  - 찍은 사진·고른 사진을 누르면 **문제 영역 자르기**(캔버스 크롭 오버레이).
+  - **갤러리(🖼)**: native `<label for="fileInput">` + `multiple` 파일 입력. 클립보드 붙여넣기, 최대 3장, 긴 변 최대 1800px JPEG(0.9) + 자동 선명화.
+  - **사진 자동 선명화(v1.2.1)**: 순수 JS Canvas 픽셀 연산(외부 라이브러리 0) — 채널별 하위 1%~상위 99% **오토 레벨**, 휘도 3×3 가우시안 기반 **언샤프 마스크**, **흑백 스캔(오츠 임계+소프트 이진화)** 모드. 첨부/촬영 후 미리보기 칩에서 `선명화 ON`(기본) / `흑백 스캔` / `원본` 원탭 전환 + `⟳ 90°` 회전, 설정에서 기본값(`자동 선명 (권장)` / `흑백 스캔` / `끄기`) 저장.
+- 찍은 사진·고른 사진을 누르면 **문제 영역 자르기**(캔버스 크롭 오버레이).
 - **다크 모드 · 글자 크기**: 설정에서 테마 `라이트 / 다크 / 시스템`, 글자 크기 `작게 / 보통 / 크게` (첫 화면 깜빡임 없이 적용, `theme-color` 동기화)
 - **풀이 모드 칩**: `🎯 내 풀이 채점`(내 풀이를 붙여넣으면 틀린 줄·누락 조건·정답만), `💡 힌트만`(정답·최종 숫자 없이 첫 줄 식과 핵심 조건만) — 사용자 메시지 끝에 ~35토큰 지시문만 붙여 전송
 - **원탭 후속 질문 칩**: 최신 답변 아래 `더 쉽게 설명` · `함정 조건만` · `비슷한 변형 문제` — 누르면 바로 전송
@@ -42,7 +43,7 @@ GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.0)
 - `index.html`, `styles.css`, `app.js` — 앱 본체 (프레임워크·빌드 없음)
 - `data.js` — 오프라인 공식·기준서 요약 데이터
 - `manifest.webmanifest` — `id: /cpa-study/`, `scope: ./`, standalone
-- `sw.js` — 캐시 `cpa-study-v1.2.0`, 껍데기·CDN만 캐시, AI API는 캐시 안 함
+- `sw.js` — 캐시 `cpa-study-v1.2.1`, 껍데기·CDN만 캐시, AI API는 캐시 안 함
 - `icon-192.png`, `icon-512.png`, `icon-180.png`
 
 ## 사용 방법

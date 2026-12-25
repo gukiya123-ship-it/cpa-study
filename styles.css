@@ -736,6 +736,31 @@ button { cursor: pointer; }
   z-index: 4;
 }
 .attach-row { display: flex; gap: 7px; padding: 2px 4px 8px; overflow-x: auto; }
+/* 사진 보정 미리보기 칩 (v1.2.1) */
+.enhance-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 7px;
+  min-width: 0;
+}
+.eb-seg { flex: 0 1 auto; min-width: 0; }
+.eb-seg button { padding: 6px 10px; font-size: 11.5px; }
+.eb-rot {
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text-2);
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgba(60, 60, 120, .06);
+  transition: transform .1s, border-color .15s;
+}
+.eb-rot:active { transform: scale(.96); border-color: var(--primary-border); }
+.attach-item[data-mode="scan"] { border-color: var(--mint); }
 .attach-item {
   position: relative;
   flex: 0 0 auto;
@@ -1215,6 +1240,8 @@ button { cursor: pointer; }
   white-space: nowrap;
 }
 .mini-seg button.active { background: var(--surface); color: var(--primary-ink); box-shadow: 0 1px 5px rgba(60, 60, 120, .14); }
+.mini-seg.seg-wide { display: flex; width: 100%; }
+.mini-seg.seg-wide button { flex: 1 1 auto; padding: 8px 6px; font-size: 12px; }
 .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); cursor: pointer; }
 .check-row input { width: 18px; height: 18px; accent-color: var(--primary); margin: 0; }
 
