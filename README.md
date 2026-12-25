@@ -1,9 +1,13 @@
 # CPA 풀이 — 초경량 CPA 문제 풀이 AI 채팅 PWA
 
 문제 사진을 찍어 올리면 풀이 과정과 LaTeX 수식을 풀어주는 모바일 퍼스트 PWA (프레임워크·빌드 없음).
-GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.2)
+GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.3)
 
-## 핵심 기능 (v1.2.2)
+## 핵심 기능 (v1.2.3)
+- **풀폭·큰 글씨 개편(v1.2.3)**:
+  - **AI 답변 100% 풀폭**: `.msg.assistant .bubble`의 `max-width` 제한 제거(`width: 100%`) — 390px에서 말풍선 378px(좌우 6px 여백). 채팅 좌우 패딩 `6px`, 말풍선 좌우 패딩 `9px`. `🎯 정답/결론` 카드·인용문은 말풍선 안쪽 여백까지 꽉 채우는 풀블리드(이중·삼중 좌우 여백 제거)로 390px 기준 **본문 글자 폭 358px, 정답 카드 354px, 인용문 350px**.
+  - **글자 크기 상향**: 보통 본문 `16.5px`(기존 15px) · 작게 `15px` · 크게 `18.5px`. h2 1.18em(≈19.5px) · h3 1.08em(≈17.8px) · 표 15px · 코드/분개 14.5px · 디스플레이 수식 ≈17px · 인라인 수식 ≈17.5px — 좁은 화면(≤480px)에서 수식을 깎아 두던 과도한 축소(`.katex .88em/.95em`)도 제거.
+  - **상단 컨트롤 슬림화**: 상단바 55→47px, 모델바 61→45px, 과목바 51→40px, 모드바 42→35px, 입력창 70→62px — 상단 208→167px(−41px), 채팅 화면 566→615px(+49px).
 - **모델 프리셋 칩 (APIMaster 2026-12-25 가성비 최적화)**: `gpt-6.2-sol`(기본·최강 가성비) · `gpt-6.3-astra`(고난도 계산, 4×) · `claude-sonnet-5-5`(서술형 비교, 6×) · `claude-sonnet-5-6`(최신 서술형, 6×) · `claude-opus-5-6`(초고난도, 14×) + 설정에서 모델 ID 직접 추가
 - **추론 강도(reasoning_effort)**: 끔 / low / medium / high (기본 high). GPT 계열에만 보내고, 서버가 거부하면 자동으로 빼고 재시도
 - **과목 모드**: 계산 3과목(중급회계·재무관리·원가) / 회계감사 / 자유 질문 — 과목을 바꾸면 추천 모델·추론 강도 자동 전환(계산 `gpt-6.2-sol · high` / 회계감사 `gpt-6.2-sol · medium`, 설정에서 끄기 가능)
@@ -46,7 +50,7 @@ GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.2)
 - `index.html`, `styles.css`, `app.js` — 앱 본체 (프레임워크·빌드 없음)
 - `data.js` — 오프라인 공식·기준서 요약 데이터
 - `manifest.webmanifest` — `id: /cpa-study/`, `scope: ./`, standalone
-- `sw.js` — 캐시 `cpa-study-v1.2.2`, 껍데기·CDN만 캐시, AI API는 캐시 안 함
+- `sw.js` — 캐시 `cpa-study-v1.2.3`, 껍데기·CDN만 캐시, AI API는 캐시 안 함
 - `icon-192.png`, `icon-512.png`, `icon-180.png`
 
 ## 사용 방법
