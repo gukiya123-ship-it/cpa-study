@@ -29,7 +29,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
-<link rel="stylesheet" href="./styles.css?v=1.2.1">
+<link rel="stylesheet" href="./styles.css?v=1.2.2">
 </head>
 <body>
 <div class="app" id="app">
@@ -77,19 +77,11 @@
       <button class="mode-chip" type="button" data-mode="grade" aria-pressed="false" title="내 풀이를 붙여넣으면 틀린 줄·누락 조건·정답만 짚어줘">🎯 내 풀이 채점</button>
       <button class="mode-chip" type="button" data-mode="hint" aria-pressed="false" title="정답·최종 숫자 없이 첫 줄 식과 핵심 조건만 힌트로">💡 힌트만</button>
     </div>
-    <button class="tool-icon" id="btnTimer" type="button" title="풀이 타이머" aria-label="풀이 타이머">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.4 1.6M9.5 2.5h5"/></svg>
-      <span id="timerMini">00:00</span>
-    </button>
-    <button class="tool-icon" id="btnCalc" type="button" title="계산기 · 재무계산" aria-label="계산기">🧮</button>
+    <div class="mini-seg detail-seg" id="detailSeg" role="group" aria-label="답변 스타일">
+      <button type="button" data-detail="detail" class="active" aria-pressed="true" title="단계별 공식·계산·표까지 자세한 풀이">상세</button>
+      <button type="button" data-detail="concise" aria-pressed="false" title="핵심만 빠르게 간결한 풀이">간결</button>
+    </div>
     <button class="tool-icon" id="btnCheat" type="button" title="공식·기준서" aria-label="공식·기준서">📌</button>
-  </section>
-
-  <section class="timerbar" id="timerBar" hidden aria-label="풀이 타이머">
-    <span class="timer-clock" id="timerClock">00:00</span>
-    <span class="timer-label">풀이 시간</span>
-    <button class="btn small primary" id="timerToggle" type="button">시작</button>
-    <button class="btn small ghost" id="timerReset" type="button">초기화</button>
   </section>
 
   <main class="chat" id="chatScroll">
@@ -169,10 +161,8 @@
       <button class="dtab" data-dtab="bookmarks" role="tab" aria-selected="false">⭐ 북마크<span id="bmCount"></span></button>
     </div>
     <div class="drawer-tools" aria-label="학습 도구">
-      <button class="dtool" id="dtoolCalc" type="button"><span>🧮</span>계산기</button>
       <button class="dtool" id="dtoolCheat" type="button"><span>📌</span>공식집</button>
       <button class="dtool" id="dtoolFlash" type="button"><span>🃏</span>플래시카드</button>
-      <button class="dtool" id="dtoolTimer" type="button"><span>⏱</span>타이머</button>
       <button class="dtool" id="dtoolExport" type="button"><span>📤</span>내보내기</button>
     </div>
     <button class="btn primary wide" id="drawerNew">＋ 새 대화</button>
@@ -214,6 +204,13 @@
             <button type="button" data-theme="light">라이트</button>
             <button type="button" data-theme="dark">다크</button>
             <button type="button" data-theme="system">시스템</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-name">답변 스타일</span>
+          <div class="mini-seg" id="setDetailSeg" role="group" aria-label="답변 스타일">
+            <button type="button" data-detail="detail" class="active" aria-pressed="true">상세 풀이</button>
+            <button type="button" data-detail="concise" aria-pressed="false">간결</button>
           </div>
         </div>
         <div class="setting-row">
@@ -277,7 +274,7 @@
       <div class="field row-field">
         <div>
           <b>과목 바꿀 때 추천 모델 자동 전환</b>
-          <p class="hint">계산 3과목 → gpt-6.2-sol · high / 회계감사 → claude-sonnet-5-5 · medium. 바꾼 뒤 모델 칩으로 직접 바꿔도 돼.</p>
+          <p class="hint">계산 3과목 → gpt-6.2-sol · high / 회계감사 → gpt-6.2-sol · medium. 바꾼 뒤 모델 칩으로 직접 바꿔도 돼.</p>
         </div>
         <label class="switch"><input type="checkbox" id="setAutoModel"><span></span></label>
       </div>
@@ -310,8 +307,8 @@
       </div>
 
       <p class="about">
-        CPA 풀이 v1.2.1 · 최근 16개 메시지까지 문맥으로 보내.<br>
-        예상 비용은 오픈럭스 최저 공개 단가(2026-12-23 기준)로 계산한 추정치야. 캐시 토큰은 입력가 10%로 계산.
+        CPA 풀이 v1.2.2 · 최근 16개 메시지까지 문맥으로 보내.<br>
+        예상 비용은 APIMaster 최저 공개 단가(2026-12-25 기준)로 계산한 추정치야. 캐시 토큰은 입력가 10%로 계산.
       </p>
     </div>
   </div>
@@ -342,59 +339,6 @@
     <button class="icon-btn small" id="costPopClose" type="button" aria-label="닫기">✕</button>
   </div>
   <div id="costPopBody"></div>
-</div>
-
-<!-- 계산기 -->
-<div class="modal" id="calcModal" hidden>
-  <div class="modal-backdrop" data-close="calc"></div>
-  <div class="sheet calc-sheet" role="dialog" aria-label="계산기">
-    <div class="sheet-head">
-      <b>🧮 계산기</b>
-      <button class="icon-btn" data-close="calc" aria-label="닫기">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
-      </button>
-    </div>
-    <div class="calc-body">
-      <div class="calc-display">
-        <span class="calc-mem" id="calcMem" hidden>M</span>
-        <input class="calc-expr" id="calcExpr" type="text" inputmode="text" placeholder="식 입력 (예: 1000×(1+0.05)^3)" autocomplete="off" spellcheck="false" aria-label="계산식">
-        <div class="calc-result" id="calcResult">0</div>
-      </div>
-      <div class="calc-memrow">
-        <button type="button" data-ck="MC">MC</button>
-        <button type="button" data-ck="MR">MR</button>
-        <button type="button" data-ck="M+">M+</button>
-        <button type="button" data-ck="M-">M−</button>
-      </div>
-      <div class="calc-keys" id="calcKeys">
-        <button type="button" data-ck="C" class="fn">C</button>
-        <button type="button" data-ck="(" class="fn">(</button>
-        <button type="button" data-ck=")" class="fn">)</button>
-        <button type="button" data-ck="/" class="fn">÷</button>
-        <button type="button" data-ck="7">7</button>
-        <button type="button" data-ck="8">8</button>
-        <button type="button" data-ck="9">9</button>
-        <button type="button" data-ck="*" class="fn">×</button>
-        <button type="button" data-ck="4">4</button>
-        <button type="button" data-ck="5">5</button>
-        <button type="button" data-ck="6">6</button>
-        <button type="button" data-ck="-" class="fn">−</button>
-        <button type="button" data-ck="1">1</button>
-        <button type="button" data-ck="2">2</button>
-        <button type="button" data-ck="3">3</button>
-        <button type="button" data-ck="+" class="fn">+</button>
-        <button type="button" data-ck="%" class="fn">%</button>
-        <button type="button" data-ck="0">0</button>
-        <button type="button" data-ck=".">.</button>
-        <button type="button" data-ck="^" class="fn">^</button>
-        <button type="button" data-ck="back" class="fn wide-2">⌫</button>
-        <button type="button" data-ck="=" class="eq wide-2">=</button>
-      </div>
-      <div class="fin-head"><b>재무 계산</b><span>PV · FV · 연금현가 · WACC · CAPM</span></div>
-      <div class="fin-tabs" id="finTabs"></div>
-      <div class="fin-body" id="finBody"></div>
-    </div>
-  </div>
 </div>
 
 <!-- 공식·기준서 -->
@@ -507,7 +451,7 @@
 
 <script defer src="https://cdn.jsdelivr.net/npm/marked@18.4.4/lib/marked.umd.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
-<script defer src="./data.js?v=1.2.1"></script>
-<script defer src="./app.js?v=1.2.1"></script>
+<script defer src="./data.js?v=1.2.2"></script>
+<script defer src="./app.js?v=1.2.2"></script>
 </body>
 </html>

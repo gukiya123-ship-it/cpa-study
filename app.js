@@ -6,7 +6,7 @@
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.2.1';
+  const APP_VERSION = '1.2.2';
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
@@ -41,36 +41,54 @@
   ];
 
   // 과목을 바꿀 때 자동으로 맞춰 줄 추천 모델·추론 강도
+  // APIMaster 2026-12-25 기준: 회계감사도 claude-sonnet-5-5(6배) 대신 gpt-6.2-sol로 가성비 최적화
   const RECOMMEND = {
     calc: { model: 'gpt-6.2-sol', effort: 'high' },
-    audit: { model: 'claude-sonnet-5-5', effort: 'medium' },
+    audit: { model: 'gpt-6.2-sol', effort: 'medium' },
   };
   const SUBJECT_LABEL = { calc: '계산 3과목', audit: '회계감사', free: '자유 질문' };
 
-  // 오픈럭스 최저 공개 단가 (USD / 1M 토큰, 입력/출력) — 2026-12-23 기준
+  // APIMaster 최저 General API 단가 (USD / 1M 토큰, 입력/출력) — 2026-12-25 기준
   const MODEL_PRESETS = [
-    { id: 'gpt-6.2-sol', hint: '기본 · 계산 가성비', price: [0.0735, 0.3677] },
-    { id: 'gpt-6.3-astra', hint: '고난도 계산', price: [0.2942, 1.471] },
-    { id: 'claude-sonnet-5-5', hint: '회계감사·서술형', price: [0.1765, 0.8824] },
-    { id: 'claude-opus-5-6', hint: '어려운 사례형', price: [0.7059, 3.529] },
-    { id: 'claude-haiku-5-5', hint: '간단 암기·OX', price: [0.0176, 0.0882] },
+    { id: 'gpt-6.2-sol', hint: '기본 · 최강 가성비', price: [0.1073, 0.5366] },
+    { id: 'gpt-6.3-astra', hint: '고난도 계산 (4×)', price: [0.4172, 2.0860] },
+    { id: 'claude-sonnet-5-5', hint: '서술형 비교 (6×)', price: [0.6367, 3.1835] },
+    { id: 'claude-sonnet-5-6', hint: '최신 서술형 (6×)', price: [0.6367, 3.1835] },
+    { id: 'claude-opus-5-6', hint: '초고난도 (14×)', price: [1.5242, 7.6210] },
   ];
-  const EXTRA_PRICES = {
-    'gpt-6.1-terra': [0.0368, 0.1838],
-    'claude-sonnet-5-6': [0.3529, 1.765],
-    'claude-opus-5-5': [0.353, 1.765],
-    'gemini-helium': [0.2154, 1.077],
-    'gemini-4-hydrogen': [0.2154, 1.077],
-    'gemini-4-neon': [0.4308, 2.154],
-    'gemini-4-carbon': [0.5744, 2.872],
-  };
+  // 프리셋에 없는 직접 추가 모델은 APIMaster 단가를 확인하지 않았으므로 추정 비용을 표시하지 않는다
+  const EXTRA_PRICES = {};
 
-  // 과목별 짧은 시스템 프롬프트 (~60토큰)
+  // 답변 스타일 (상세 풀이 기본 / 간결)
+  const DETAIL_MODES = ['detail', 'concise'];
+  const DETAIL_LABEL = { detail: '상세 풀이', concise: '간결' };
+
+  // 과목×스타일별 시스템 프롬프트 — 상세 모드는 단계별 공식·대입·중간계산과 표·함정까지 요구한다
   const SYSTEM_PROMPTS = {
-    calc: '너는 CPA 2차 계산 문제 풀이 조수야. 한국어로 답하고 수식은 $...$ LaTeX로 써. 정답 → 풀이 논리·계산식 → 조건/함정 포인트 순서로 간결하게 답해.',
-    audit: '너는 CPA 2차 회계감사 풀이 조수야. 한국어로 답해. 결론(O/X·의견) → 기준서 핵심 근거 → 헷갈리기 쉬운 예외 순으로 간결하게 답해.',
-    free: '',
+    detail: {
+      calc: '너는 CPA 2차 계산 문제 풀이 조수야. 한국어로 답하고 수식은 $...$ LaTeX로 써. 아래 마크다운 구조를 지켜 단계별로 자세히 풀어줘.\n' +
+        '## 🎯 정답\n최종 답(금액·비율·판단)을 먼저 한 줄로.\n' +
+        '## 🧮 풀이 흐름 (단계별)\n단계마다 ① 공식 ② 대입한 숫자 ③ 중간 계산 결과를 빠짐없이 쓴다. 계산을 건너뛰지 마.\n' +
+        '## 📒 분개 / 요약 표\n분개가 필요한 문제는 차변·대변을 마크다운 표로, 아니면 계산 요약 표로 정리해.\n' +
+        '## ⚠️ 조건·함정 포인트\n틀리기 쉬운 조건과 왜 틀리기 쉬운지 이유를 항목으로 짚어줘. 문제에 없는 내용은 지어내지 마.',
+      audit: '너는 CPA 2차 회계감사 풀이 조수야. 한국어로 답해. 아래 마크다운 구조를 지켜 단계별로 자세히 풀어줘.\n' +
+        '## 🎯 결론\n의견·O/X·핵심 답을 먼저 한 줄로.\n' +
+        '## 📖 기준서 핵심 근거\n관련 회계감사기준서의 요구사항을 정확히 인용해. 기준서 번호·문단은 확실한 것만 써.\n' +
+        '## 🔍 적용 논리 (단계별)\n사례 사실을 기준서 요구사항에 하나씩 대입해 결론까지 논리를 이어가.\n' +
+        '## ⚠️ 헷갈리는 예외\n반대 결론이 나오는 예외나 자주 놓치는 포인트를 이유와 함께 짚어줘.',
+      free: '',
+    },
+    concise: {
+      calc: '너는 CPA 2차 계산 문제 풀이 조수야. 한국어로 답하고 수식은 $...$ LaTeX로 써. 정답 → 풀이 논리·계산식 → 조건/함정 포인트 순서로 핵심만 간결하게 답해.',
+      audit: '너는 CPA 2차 회계감사 풀이 조수야. 한국어로 답해. 결론(O/X·의견) → 기준서 핵심 근거 → 헷갈리기 쉬운 예외 순으로 핵심만 간결하게 답해.',
+      free: '',
+    },
   };
+  function systemPromptFor(subject, detail) {
+    const d = detail === 'concise' ? 'concise' : 'detail';
+    const set = SYSTEM_PROMPTS[d] || SYSTEM_PROMPTS.detail;
+    return set[subject] || '';
+  }
 
   /* ───────────────────────── 상태 ───────────────────────── */
   function defaultSettings() {
@@ -90,6 +108,7 @@
       fontSize: 'normal',   // 'small' | 'normal' | 'large'
       mode: '',             // '' | 'grade' | 'hint'
       enhance: 'auto',      // 사진 자동 선명화 기본값: 'auto' | 'scan' | 'off'
+      detail: 'detail',     // 답변 스타일: 'detail'(상세 풀이, 기본) | 'concise'(간결)
     };
   }
 
@@ -107,6 +126,7 @@
   if (['small', 'normal', 'large'].indexOf(settings.fontSize) === -1) settings.fontSize = 'normal';
   if (settings.mode !== 'grade' && settings.mode !== 'hint') settings.mode = '';
   if (ENHANCE_MODES.indexOf(settings.enhance) === -1) settings.enhance = 'auto';
+  if (DETAIL_MODES.indexOf(settings.detail) === -1) settings.detail = 'detail';
 
   function saveSettings() {
     try { localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); } catch (e) { /* ignore */ }
@@ -237,7 +257,6 @@
   let drawerQuery = '';       // 드로어 검색어 (대화·북마크 공용)
   let bmDetailId = null;
   let crop = null;            // 사진 자르기 상태
-  let timer = { running: false, startAt: 0, acc: 0, visible: false, iv: null };
   let voice = { rec: null, listening: false, base: '' };
   let camStream = null;
   let cmp = null;             // 2모델 비교 상태 { msgId, chatId, modelB, ctrl, side }
@@ -302,17 +321,13 @@
   const lightboxImg = el('lightboxImg');
   const toastEl = el('toast');
   const modeChipsEl = el('modeChips');
-  const timerBar = el('timerBar');
-  const timerMini = el('timerMini');
-  const timerClock = el('timerClock');
-  const timerToggle = el('timerToggle');
+  const detailSeg = el('detailSeg');
   const drawerSearch = el('drawerSearch');
   const drawerSearchClear = el('drawerSearchClear');
   const bmTagFiltersEl = el('bmTagFilters');
   const bmDueChip = el('bmDueChip');
   const reviewBadge = el('reviewBadge');
   const costPopover = el('costPopover');
-  const calcModal = el('calcModal');
   const cheatModal = el('cheatModal');
   const flashModal = el('flashModal');
   const compareModal = el('compareModal');
@@ -391,6 +406,28 @@
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    renderDetailUI();
+  }
+
+  /* ───────────────────────── 답변 스타일 (상세 풀이 · 간결) ───────────────────────── */
+  function renderDetailUI() {
+    const d = settings.detail === 'concise' ? 'concise' : 'detail';
+    [detailSeg, el('setDetailSeg')].forEach(seg => {
+      if (!seg) return;
+      seg.querySelectorAll('button[data-detail]').forEach(b => {
+        const on = b.dataset.detail === d;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    });
+  }
+  function setDetailMode(d) {
+    if (DETAIL_MODES.indexOf(d) === -1) return;
+    if (settings.detail === d) return;
+    settings.detail = d;
+    saveSettings();
+    renderDetailUI();
+    toast('답변 스타일: ' + DETAIL_LABEL[d], 1500);
   }
 
   /* ───────────────────────── 풀이 모드 (채점 · 힌트만) ───────────────────────── */
@@ -546,6 +583,7 @@
 
   function katexNode(item) {
     const span = document.createElement('span');
+    span.className = item.display ? 'math-display' : 'math-inline';
     if (window.katex && typeof window.katex.renderToString === 'function') {
       const key = (item.display ? 'D:' : 'I:') + item.tex;
       let html = katexCache.get(key);
@@ -625,7 +663,74 @@
     });
     if (ex.math.length) replaceMath(container, ex.math);
     container.querySelectorAll('.katex-display').forEach(d => { d.style.fontSize = ''; });
+    decorateTables(container);
+    wrapAnswerCards(container);
+    tagMathParagraphs(container);
     return container.innerHTML;
+  }
+
+  // 표 가독성: 숫자 열 자동 우측 정렬 (마크다운에서 정렬을 지정한 열은 그대로 둔다)
+  const NUM_HEAD_RE = /(금액|가액|원가|잔액|합계|소계|차변|대변|수량|비율|율|단가|가격|시가|공정가치|장부금액|현재가치|미래가치|기간|연수|세율|할인율|수익률|이자율|이자|배당|점수|총액|증가액|감소액|차이|차익|손익|이익|손실|비용|매출|NPV|IRR|WACC|PV|FV|베타|β)/i;
+  function numericCellScore(td) {
+    const cl = td.cloneNode(true);
+    cl.querySelectorAll('.katex-mathml').forEach(n => n.remove());
+    const t = (cl.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!t) return null;                       // 빈 칸은 비율 계산에서 제외
+    if (/^[-—–‐·]+$/.test(t)) return null;      // 대시 표시는 숫자가 아님
+    return /^[(\[（]?\s*[₩$€£¥]?\s*[-−+]?\s*\d[\d,]*(?:\.\d+)?\s*(?:%|％|bp|pt|원|천원|만원|백만원|억원|시간|개월|년|일|주|회|배|건|명|개)?\s*[)\]）]?$/.test(t);
+  }
+  function decorateTables(root) {
+    root.querySelectorAll('.table-wrap table').forEach(table => {
+      const headRow = table.querySelector('thead tr');
+      const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
+      if (!bodyRows.length) return;
+      const heads = headRow ? Array.from(headRow.children) : [];
+      const colCount = Math.max(heads.length, ...bodyRows.map(r => r.children.length));
+      for (let c = 0; c < colCount; c++) {
+        const th = heads[c];
+        if (th && th.hasAttribute('align')) continue; // 마크다운 정렬 지정(:--, --:) 존중
+        const cells = bodyRows.map(r => r.children[c]).filter(Boolean);
+        let checked = 0, numeric = 0;
+        cells.forEach(td => {
+          const ok = numericCellScore(td);
+          if (ok === null) return;
+          checked++;
+          if (ok) numeric++;
+        });
+        if (!checked || numeric / checked < 0.6) continue;
+        if (c === 0 && !(th && NUM_HEAD_RE.test(th.textContent || ''))) continue; // 첫 열(항목명)은 헤더가 금액류일 때만
+        if (th) th.classList.add('num');
+        cells.forEach(td => td.classList.add('num'));
+      }
+    });
+  }
+
+  // 🎯 정답/결론 섹션을 연한 파스텔 강조 카드로 감싼다
+  function wrapAnswerCards(root) {
+    Array.from(root.querySelectorAll('h2')).forEach(h => {
+      const txt = h.textContent || '';
+      if (!/(🎯|정답|결론)/.test(txt)) return;
+      const parent = h.parentNode;
+      if (!parent || (h.classList && h.classList.contains('answer-head'))) return;
+      const nodes = [];
+      let n = h.nextElementSibling;
+      while (n && n.tagName !== 'H2' && n.tagName !== 'H1') { nodes.push(n); n = n.nextElementSibling; }
+      if (!nodes.length) return;
+      const card = document.createElement('div');
+      card.className = 'answer-card';
+      h.classList.add('answer-head');
+      parent.insertBefore(card, h);
+      card.appendChild(h);
+      nodes.forEach(x => card.appendChild(x));
+    });
+  }
+
+  // 디스플레이 수식만 들어 있는 문단에 math-only 클래스 (여백 중복 방지)
+  function tagMathParagraphs(root) {
+    root.querySelectorAll('p').forEach(p => {
+      const kids = Array.from(p.childNodes).filter(n => !(n.nodeType === 3 && !n.nodeValue.trim()));
+      if (kids.length === 1 && kids[0].classList && kids[0].classList.contains('math-display')) p.classList.add('math-only');
+    });
   }
 
   // 긴 display 수식이 버블 밖으로 잘리지 않도록 글자 크기를 살짝 줄여 맞춘다 (가로 스크롤은 마지막 보루)
@@ -641,9 +746,11 @@
         if (!(avail > 0) || need <= avail + 1) return;
         const base = parseFloat(getComputedStyle(d).fontSize) || 12;
         let fs = base;
-        // KaTeX 宽度不线性，所以缩→量→再缩 반복 (최소 8px)
-        for (let i = 0; i < 8 && need > avail + 1 && fs > 8.2; i++) {
-          fs = Math.max(8, fs * (avail / need) * 0.97);
+        // KaTeX 폭은 선형이 아니므로 줄→쟀다→또 줄임. 단, 15%보다 더 줄이면 읽기 힘들어서
+        // 그 아래는 무리해서 축소하지 않고 가로 스크롤(.katex-scroll)로 넘긴다.
+        const floor = Math.max(10, base * 0.85);
+        for (let i = 0; i < 8 && need > avail + 1 && fs > floor + 0.05; i++) {
+          fs = Math.max(floor, fs * (avail / need) * 0.97);
           d.style.fontSize = fs.toFixed(2) + 'px';
           avail = d.clientWidth;
           need = d.scrollWidth;
@@ -723,7 +830,7 @@
 
   function buildApiMessages(chat, endIdx) {
     const msgs = [];
-    const sys = SYSTEM_PROMPTS[settings.subject] || '';
+    const sys = systemPromptFor(settings.subject, settings.detail);
     if (sys) msgs.push({ role: 'system', content: sys });
     const source = chat.messages.slice(0, endIdx == null ? chat.messages.length : endIdx);
     const history = source.filter(m => !m.error && (m.content || (m.images && m.images.length)));
@@ -766,7 +873,7 @@
     if (u.reasoning) parts.push(`추론 <b>${fmtInt(u.reasoning)}</b>`);
     parts.push(`출력 <b>${fmtInt(u.completion)}</b>`);
     let cost = '';
-    if (u.cost != null) cost = `<span class="cost" title="오픈럭스 최저 단가 기준 추정 · 캐시 토큰은 입력가의 10% 적용">≈ ${fmtUsd(u.cost)}</span>`;
+    if (u.cost != null) cost = `<span class="cost" title="APIMaster 최저 단가 기준 추정 · 캐시 토큰은 입력가의 10% 적용">≈ ${fmtUsd(u.cost)}</span>`;
     return `<span class="stats" title="total ${fmtInt(u.total)} tokens">${parts.join(' · ')}</span>${cost}`;
   }
 
@@ -2309,7 +2416,7 @@
         `<div class="cost-stat"><span>남은 예상</span><b class="${remain < 0 ? 'over' : ''}">${remain < 0 ? '-' + fmtUsd(-remain) : fmtUsd(remain)}</b><small>예산 ${fmtUsd(budget)}</small></div>` +
       `</div>` +
       `<div class="cost-bar"><i style="width:${pct.toFixed(1)}%"></i></div>` +
-      `<p class="hint">${note} 오픈럭스 최저 공개 단가 기준 추정이라 실제 청구와 다를 수 있어.</p>`;
+      `<p class="hint">${note} APIMaster 최저 공개 단가 기준 추정이라 실제 청구와 다를 수 있어.</p>`;
   }
   function renderCostUI() {
     const pop = el('costPopBody');
@@ -2340,48 +2447,6 @@
     saveUsage();
     renderCostUI();
     toast('월 예산 $' + usageLog.budget.toFixed(2) + ' 저장', 1500);
-  }
-
-  /* ───────────────────────── 풀이 타이머 (스톱워치) ───────────────────────── */
-  function fmtTimer(ms) {
-    const s = Math.max(0, Math.floor(ms / 1000));
-    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
-    const pad = n => String(n).padStart(2, '0');
-    return h > 0 ? h + ':' + pad(m) + ':' + pad(ss) : pad(m) + ':' + pad(ss);
-  }
-  function timerElapsed() { return timer.acc + (timer.running ? Date.now() - timer.startAt : 0); }
-  function updateTimerUI() {
-    const t = fmtTimer(timerElapsed());
-    timerMini.textContent = t;
-    timerClock.textContent = t;
-    timerBar.hidden = !timer.visible;
-    el('btnTimer').classList.toggle('on', timer.running || timer.visible);
-    timerToggle.textContent = timer.running ? '일시정지' : (timerElapsed() > 0 ? '계속' : '시작');
-  }
-  function startTimer() {
-    if (timer.running) return;
-    timer.running = true;
-    timer.startAt = Date.now();
-    clearInterval(timer.iv);
-    timer.iv = setInterval(updateTimerUI, 250);
-    updateTimerUI();
-  }
-  function pauseTimer() {
-    if (!timer.running) return;
-    timer.acc += Date.now() - timer.startAt;
-    timer.running = false;
-    clearInterval(timer.iv);
-    timer.iv = null;
-    updateTimerUI();
-  }
-  function resetTimer() {
-    pauseTimer();
-    timer.acc = 0;
-    updateTimerUI();
-  }
-  function toggleTimerBar(force) {
-    timer.visible = force != null ? force : !timer.visible;
-    updateTimerUI();
   }
 
   /* ───────────────────────── 음성 질문 (Web Speech API) ───────────────────────── */
@@ -2518,176 +2583,6 @@
     toast('촬영했어 · 문제 부분만 잘라줘', 1700);
   }
 
-  /* ───────────────────────── 계산기 · 재무계산 ───────────────────────── */
-  let calcMem = 0;
-  let calcLast = 0;
-  let finTab = 'pv';
-  const finValues = {};
-  const FIN_FUNCS = [
-    { id: 'pv', label: 'PV 현재가치', resLabel: '현재가치 PV', formula: 'PV = FV ÷ (1 + r)^n',
-      fields: [{ k: 'fv', label: '미래가치 FV', ph: '1100000' }, { k: 'r', label: '할인율 r (%)', ph: '5' }, { k: 'n', label: '기간 n', ph: '3' }],
-      calc: v => v.fv / Math.pow(1 + v.r / 100, v.n), out: r => fmtCalcNum(r) },
-    { id: 'fv', label: 'FV 미래가치', resLabel: '미래가치 FV', formula: 'FV = PV × (1 + r)^n',
-      fields: [{ k: 'pv', label: '현재가치 PV', ph: '1000000' }, { k: 'r', label: '이자율 r (%)', ph: '5' }, { k: 'n', label: '기간 n', ph: '3' }],
-      calc: v => v.pv * Math.pow(1 + v.r / 100, v.n), out: r => fmtCalcNum(r) },
-    { id: 'pva', label: '연금현가', resLabel: '연금 현재가치 PV', formula: 'PV = PMT × [1 − (1 + r)^−n] ÷ r',
-      fields: [{ k: 'pmt', label: '기간당 PMT', ph: '100000' }, { k: 'r', label: '할인율 r (%)', ph: '6' }, { k: 'n', label: '기간 n', ph: '5' }],
-      calc: v => v.r === 0 ? v.pmt * v.n : v.pmt * (1 - Math.pow(1 + v.r / 100, -v.n)) / (v.r / 100),
-      out: (r, v) => fmtCalcNum(r) + (v.r !== 0 ? '  (계수 ' + ((1 - Math.pow(1 + v.r / 100, -v.n)) / (v.r / 100)).toFixed(4) + ')' : '') },
-    { id: 'wacc', label: 'WACC', resLabel: 'WACC', formula: 'WACC = (E/V)·Re + (D/V)·Rd·(1 − t), V = E + D',
-      fields: [{ k: 'e', label: '자기자본 E', ph: '600' }, { k: 'd', label: '부채 D', ph: '400' }, { k: 're', label: '자기자본비용 Re (%)', ph: '12' }, { k: 'rd', label: '부채비용 Rd (%)', ph: '6' }, { k: 't', label: '법인세율 t (%)', ph: '25' }],
-      calc: v => { const V = v.e + v.d; if (!(V > 0)) return NaN; return (v.e / V) * v.re + (v.d / V) * v.rd * (1 - v.t / 100); },
-      out: r => (Number.isFinite(r) ? r.toFixed(4) + ' %' : '—') },
-    { id: 'capm', label: 'CAPM', resLabel: '자기자본비용 Re', formula: 'Re = Rf + β × (Rm − Rf)',
-      fields: [{ k: 'rf', label: '무위험수익률 Rf (%)', ph: '3' }, { k: 'b', label: '베타 β', ph: '1.2' }, { k: 'rm', label: '시장수익률 Rm (%)', ph: '9' }],
-      calc: v => v.rf + v.b * (v.rm - v.rf), out: r => (Number.isFinite(r) ? r.toFixed(4) + ' %' : '—') },
-  ];
-  function fmtCalcNum(v) {
-    if (!Number.isFinite(v)) return '—';
-    const t = Number(v.toPrecision(12));
-    const a = Math.abs(t);
-    const frac = a >= 1e6 ? 2 : (a >= 1000 ? 4 : 6);
-    return t.toLocaleString('ko-KR', { maximumFractionDigits: frac });
-  }
-  // 안전한 사칙연산 파서 (eval 사용 안 함): + - * / ^ ( ) %(postfix, x% = x/100)
-  function calcEval(src) {
-    const s = String(src == null ? '' : src)
-      .replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-').replace(/,/g, '').replace(/\s+/g, '');
-    if (!s) return null;
-    let i = 0;
-    function parseExpr() {
-      let v = parseTerm();
-      while (i < s.length) {
-        if (s[i] === '+') { i++; v += parseTerm(); }
-        else if (s[i] === '-') { i++; v -= parseTerm(); }
-        else break;
-      }
-      return v;
-    }
-    function parseTerm() {
-      let v = parsePow();
-      while (i < s.length) {
-        if (s[i] === '*') { i++; v *= parsePow(); }
-        else if (s[i] === '/') { i++; const d = parsePow(); v = v / d; }
-        else break;
-      }
-      return v;
-    }
-    function parsePow() {
-      let v = parseUnary();
-      if (i < s.length && s[i] === '^') { i++; const e = parsePow(); v = Math.pow(v, e); }
-      return v;
-    }
-    function parseUnary() {
-      if (s[i] === '-') { i++; return -parseUnary(); }
-      if (s[i] === '+') { i++; return parseUnary(); }
-      return parsePost();
-    }
-    function parsePost() {
-      let v = parsePrimary();
-      while (i < s.length && s[i] === '%') { i++; v = v / 100; }
-      return v;
-    }
-    function parsePrimary() {
-      if (s[i] === '(') {
-        i++;
-        const v = parseExpr();
-        if (s[i] !== ')') throw new Error('괄호 닫힘 없음');
-        i++;
-        return v;
-      }
-      const m = /^(\d+(?:\.\d*)?|\.\d+)/.exec(s.slice(i));
-      if (!m) throw new Error('식 오류');
-      i += m[0].length;
-      return parseFloat(m[0]);
-    }
-    const v = parseExpr();
-    if (i < s.length) throw new Error('식 오류');
-    if (!Number.isFinite(v)) throw new Error('계산 불가');
-    return v;
-  }
-  function calcDisplay() {
-    const expr = el('calcExpr').value.trim();
-    const out = el('calcResult');
-    if (!expr) { out.textContent = '0'; calcLast = 0; return; }
-    try {
-      const v = calcEval(expr);
-      if (v == null) { out.textContent = '0'; calcLast = 0; return; }
-      calcLast = v;
-      out.textContent = fmtCalcNum(v);
-    } catch (e) {
-      out.textContent = '…';
-    }
-  }
-  function updateCalcMem() { const m = el('calcMem'); if (m) m.hidden = calcMem === 0; }
-  function calcKey(k) {
-    const inp = el('calcExpr');
-    let v = inp.value;
-    if (k === 'C') { inp.value = ''; el('calcResult').textContent = '0'; calcLast = 0; updateCalcMem(); return; }
-    if (k === 'back') { inp.value = v.slice(0, -1); calcDisplay(); return; }
-    if (k === '=') {
-      try {
-        const r = calcEval(v);
-        if (r != null) {
-          calcLast = r;
-          inp.value = String(Number(r.toPrecision(12)));
-          el('calcResult').textContent = fmtCalcNum(r);
-        }
-      } catch (e) { toast('식을 확인해줘', 1400); }
-      return;
-    }
-    if (k === 'MC') { calcMem = 0; updateCalcMem(); toast('메모리 지움', 1100); return; }
-    if (k === 'MR') { inp.value = v + String(Number(calcMem.toPrecision(12))); calcDisplay(); return; }
-    if (k === 'M+') { calcMem += calcLast; updateCalcMem(); toast('M+ → ' + fmtCalcNum(calcMem), 1200); return; }
-    if (k === 'M-') { calcMem -= calcLast; updateCalcMem(); toast('M− → ' + fmtCalcNum(calcMem), 1200); return; }
-    inp.value = v + k;
-    calcDisplay();
-  }
-  function renderFinTabs() {
-    el('finTabs').innerHTML = FIN_FUNCS.map(f =>
-      `<button class="fin-tab${f.id === finTab ? ' active' : ''}" type="button" data-fintab="${f.id}">${esc(f.label)}</button>`
-    ).join('');
-  }
-  function computeFin() {
-    const f = FIN_FUNCS.find(x => x.id === finTab);
-    if (!f) return;
-    const v = {};
-    let filled = 0;
-    el('finBody').querySelectorAll('[data-fink]').forEach(inp => {
-      const raw = inp.value.trim();
-      v[inp.dataset.fink] = raw === '' ? NaN : Number(raw);
-      if (Number.isFinite(v[inp.dataset.fink])) filled++;
-    });
-    const out = el('finOut');
-    if (!out) return;
-    if (filled < f.fields.length) { out.textContent = '—'; return; }
-    out.textContent = f.out(f.calc(v), v);
-  }
-  function renderFinBody() {
-    const f = FIN_FUNCS.find(x => x.id === finTab) || FIN_FUNCS[0];
-    const vals = finValues[f.id] || (finValues[f.id] = {});
-    el('finBody').innerHTML =
-      `<div class="fin-formula">${esc(f.formula)}</div>` +
-      `<div class="fin-fields">` +
-        f.fields.map(fd =>
-          `<div class="fin-field"><label for="fin_${fd.k}">${esc(fd.label)}</label>` +
-          `<input id="fin_${fd.k}" data-fink="${fd.k}" type="number" inputmode="decimal" step="any" placeholder="${esc(fd.ph || '')}" value="${esc(vals[fd.k] || '')}"></div>`
-        ).join('') +
-      `</div>` +
-      `<div class="fin-result"><span>${esc(f.resLabel || '결과')}</span><b id="finOut">—</b></div>`;
-    computeFin();
-  }
-  function openCalc() {
-    el('calcExpr').value = '';
-    el('calcResult').textContent = '0';
-    calcLast = 0;
-    updateCalcMem();
-    renderFinTabs();
-    renderFinBody();
-    calcModal.hidden = false;
-  }
-  function closeCalc() { calcModal.hidden = true; }
-
   /* ───────────────────────── 공식·기준서 (오프라인) ───────────────────────── */
   let cheatTab = null;
   function renderCheat() {
@@ -2769,7 +2664,7 @@
     const all = compareModelsFor(aModel);
     if (!all.length) return null;
     const prefer = /^gpt/i.test(String(aModel || ''))
-      ? ['claude-opus-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+      ? ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5-5']
       : ['gpt-6.3-astra', 'gpt-6.2-sol'];
     for (const p of prefer) if (all.indexOf(p) !== -1) return p;
     return all[0];
@@ -3060,7 +2955,7 @@
       if (d.settings && typeof d.settings === 'object') {
         const keepKey = settings.apiKey;
         const inS = d.settings;
-        ['model', 'effort', 'subject', 'customModels', 'maxTokens', 'effortAll', 'autoModel', 'noEffortModels', 'noUsageModels', 'theme', 'fontSize', 'mode', 'baseUrl', 'enhance'].forEach(k => {
+        ['model', 'effort', 'subject', 'customModels', 'maxTokens', 'effortAll', 'autoModel', 'noEffortModels', 'noUsageModels', 'theme', 'fontSize', 'mode', 'baseUrl', 'enhance', 'detail'].forEach(k => {
           if (inS[k] !== undefined) settings[k] = inS[k];
         });
         if (inS.apiKey && !keepKey) settings.apiKey = inS.apiKey;
@@ -3072,6 +2967,7 @@
         if (['small', 'normal', 'large'].indexOf(settings.fontSize) === -1) settings.fontSize = 'normal';
         if (settings.mode !== 'grade' && settings.mode !== 'hint') settings.mode = '';
         if (ENHANCE_MODES.indexOf(settings.enhance) === -1) settings.enhance = 'auto';
+        if (DETAIL_MODES.indexOf(settings.detail) === -1) settings.detail = 'detail';
       }
       if (!currentId || !chats.some(c => c.id === currentId)) {
         currentId = chats.length ? chats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id : null;
@@ -3143,18 +3039,10 @@
       toggleMode(b.dataset.mode);
     });
 
-    // 풀이 타이머
-    el('btnTimer').addEventListener('click', () => toggleTimerBar());
-    timerToggle.addEventListener('click', () => { if (timer.running) pauseTimer(); else startTimer(); });
-    el('timerReset').addEventListener('click', resetTimer);
-
     // 도구 (모드바 + 드로어)
-    el('btnCalc').addEventListener('click', openCalc);
     el('btnCheat').addEventListener('click', openCheat);
-    el('dtoolCalc').addEventListener('click', () => { closeDrawer(); openCalc(); });
     el('dtoolCheat').addEventListener('click', () => { closeDrawer(); openCheat(); });
     el('dtoolFlash').addEventListener('click', openFlashcards);
-    el('dtoolTimer').addEventListener('click', () => { closeDrawer(); toggleTimerBar(true); });
     el('dtoolExport').addEventListener('click', () => { closeDrawer(); exportBookmarksHtml(); });
 
     // 음성 질문
@@ -3298,7 +3186,6 @@
         if (c.dataset.close === 'drawer') closeDrawer();
         else if (c.dataset.close === 'settings') closeSettings();
         else if (c.dataset.close === 'bookmark') closeBookmarkDetail();
-        else if (c.dataset.close === 'calc') closeCalc();
         else if (c.dataset.close === 'cheat') closeCheat();
         else if (c.dataset.close === 'flash') closeFlashcards();
         else if (c.dataset.close === 'compare') closeCompare();
@@ -3315,7 +3202,6 @@
       if (!cropModal.hidden) { closeCrop(); return; }
       if (!compareModal.hidden) { closeCompare(); return; }
       if (!flashModal.hidden) { closeFlashcards(); return; }
-      if (!calcModal.hidden) { closeCalc(); return; }
       if (!cheatModal.hidden) { closeCheat(); return; }
       if (!bookmarkModal.hidden) { closeBookmarkDetail(); return; }
       if (!costPopover.hidden) { toggleCostPopover(false); return; }
@@ -3445,6 +3331,14 @@
       const b = e.target.closest('button[data-enhance]');
       if (b) setEnhanceMode(b.dataset.enhance);
     });
+    // 답변 스타일 토글 (상단 바 + 설정 둘 다)
+    [detailSeg, el('setDetailSeg')].forEach(seg => {
+      if (!seg) return;
+      seg.addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-detail]');
+        if (b) setDetailMode(b.dataset.detail);
+      });
+    });
 
     // 비용 대시보드 예산 저장 (매번 다시 그려지므로 위임)
     el('setCostBox').addEventListener('click', (e) => {
@@ -3482,32 +3376,6 @@
       saveChats();
       renderAll();
       toast('대화 기록을 모두 지웠어');
-    });
-
-    // 계산기
-    calcModal.addEventListener('click', (e) => {
-      const k = e.target.closest('[data-ck]');
-      if (k) calcKey(k.dataset.ck);
-    });
-    el('calcExpr').addEventListener('input', calcDisplay);
-    el('calcExpr').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); calcKey('='); }
-    });
-    el('finTabs').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-fintab]');
-      if (!b) return;
-      finTab = b.dataset.fintab;
-      renderFinTabs();
-      renderFinBody();
-    });
-    el('finBody').addEventListener('input', (e) => {
-      const inp = e.target.closest('[data-fink]');
-      if (!inp) return;
-      const f = FIN_FUNCS.find(x => x.id === finTab);
-      if (!f) return;
-      const vals = finValues[f.id] || (finValues[f.id] = {});
-      vals[inp.dataset.fink] = inp.value;
-      computeFin();
     });
 
     // 공식·기준서
@@ -3631,7 +3499,6 @@
     updateBmCount();
     renderDisplaySettings();
     renderCostUI();
-    updateTimerUI();
     closeLiveCamera();
     if (chats.length) scrollBottom(true);
     registerSW();
@@ -3641,11 +3508,15 @@
       renderMarkdown: renderMarkdown,
       state: () => ({ settings: settings, chats: chats, currentId: currentId, bookmarks: bookmarks, usage: usageLog }),
       cropState: () => crop ? { rect: Object.assign({}, crop.rect), dispW: crop.dispW, dispH: crop.dispH, iw: crop.iw, ih: crop.ih } : null,
-      calcEval: calcEval,
-      timer: () => ({ running: timer.running, visible: timer.visible, elapsed: timerElapsed() }),
       dueCount: dueCount,
       enhanceDocumentImage: enhanceDocumentImage,
       enhanceImageData: enhanceImageData,
+      systemPromptFor: systemPromptFor,
+      systemPrompt: () => systemPromptFor(settings.subject, settings.detail),
+      prompts: SYSTEM_PROMPTS,
+      models: () => MODEL_PRESETS.map(m => ({ id: m.id, hint: m.hint, price: m.price.slice() })),
+      recommend: () => ({ calc: Object.assign({}, RECOMMEND.calc), audit: Object.assign({}, RECOMMEND.audit) }),
+      priceFor: priceFor,
       pending: () => pendingImages.map(it => ({ id: it.id, mode: it.mode, rot: it.rot, width: it.width, height: it.height, ms: it.ms, url: it.url, base: it.base })),
     };
   }
