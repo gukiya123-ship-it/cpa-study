@@ -66,6 +66,7 @@
   const VERIFY_MODELS = [
     { id: 'gpt-6.3-astra', hint: '기본 · 4× 단가' },
     { id: 'claude-opus-5-6', hint: '초고난도 · 14× 단가' },
+    { id: 'gpt-6.2-sol', hint: '같은 모델 재검산 · 1× (키 모델 잠금 시)' },
   ];
   const VERIFY_SYSTEM = '너는 CPA 답안 검산 담당이야. 바로 위 풀이의 숫자·계산·조건 해석·기준서 번호가 맞는지만 검증해. 풀이 전체를 다시 쓰지 말고 틀린 것만 짚어. 아래 마크다운 형식을 지켜 한국어로 답해.\n' +
     '## 🔍 검산 결과\n**판정**: ✅ 오류 없음  (또는 ❌ 오류 N곳)\n' +
@@ -1398,7 +1399,11 @@
         /* 닫기·모델 변경으로 취소 */
       } else if (verifyState && verifyState.msgId === msgId && verifyState.model === model) {
         m.verify.pending = false;
-        m.verify.error = describeError(err);
+        if (err && err.name === 'ApiError' && (err.status === 401 || err.status === 403)) {
+          m.verify.error = 'HTTP ' + err.status + ' — 이 API 키로는 ' + model + '을(를) 쓸 수 없어(모델 잠금/권한). 위에서 gpt-6.2-sol 검산을 고르거나 설정에서 키를 확인해줘.';
+        } else {
+          m.verify.error = describeError(err);
+        }
         verifyState.error = m.verify.error;
       }
     } finally {
