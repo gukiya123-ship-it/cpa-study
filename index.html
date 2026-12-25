@@ -29,7 +29,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
-<link rel="stylesheet" href="./styles.css?v=1.2.3">
+<link rel="stylesheet" href="./styles.css?v=1.2.4">
 </head>
 <body>
 <div class="app" id="app">
@@ -43,7 +43,7 @@
       <h1 id="chatTitle">CPA 풀이</h1>
       <button class="sub" id="chatMeta" type="button" title="탭하면 오늘·이번 달 비용과 예산을 볼 수 있어" aria-label="비용 대시보드">gpt-6.2-sol</button>
     </div>
-    <button class="icon-btn" id="btnNew" title="새 대화" aria-label="새 대화">
+    <button class="icon-btn" id="btnNew" title="새 질문" aria-label="새 질문">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>
     <button class="icon-btn" id="btnSettings" title="설정" aria-label="설정">
@@ -51,37 +51,17 @@
     </button>
   </header>
 
-  <section class="modelbar" aria-label="모델 선택">
-    <div class="chips" id="modelChips"></div>
-  </section>
-
   <section class="subjectbar">
-    <div class="seg" id="subjectSeg" role="tablist" aria-label="과목 모드">
-      <button class="seg-btn" data-subject="calc" role="tab">계산 3과목</button>
+    <div class="seg" id="subjectSeg" role="tablist" aria-label="과목 선택">
+      <button class="seg-btn" data-subject="inter" role="tab">중급회계</button>
+      <button class="seg-btn" data-subject="fm" role="tab">재무관리</button>
+      <button class="seg-btn" data-subject="cost" role="tab">원가관리</button>
       <button class="seg-btn" data-subject="audit" role="tab">회계감사</button>
-      <button class="seg-btn" data-subject="free" role="tab">자유 질문</button>
+      <button class="seg-btn" data-subject="free" role="tab">자유</button>
     </div>
-    <label class="effort" title="추론 강도 (reasoning_effort)">
-      <span>추론</span>
-      <select id="effortSelect" aria-label="추론 강도">
-        <option value="none">끔</option>
-        <option value="low">low</option>
-        <option value="medium">medium</option>
-        <option value="high">high</option>
-      </select>
-    </label>
-  </section>
-
-  <section class="modebar" aria-label="풀이 모드와 도구">
-    <div class="mode-chips" id="modeChips">
-      <button class="mode-chip" type="button" data-mode="grade" aria-pressed="false" title="내 풀이를 붙여넣으면 틀린 줄·누락 조건·정답만 짚어줘">🎯 내 풀이 채점</button>
-      <button class="mode-chip" type="button" data-mode="hint" aria-pressed="false" title="정답·최종 숫자 없이 첫 줄 식과 핵심 조건만 힌트로">💡 힌트만</button>
-    </div>
-    <div class="mini-seg detail-seg" id="detailSeg" role="group" aria-label="답변 스타일">
-      <button type="button" data-detail="detail" class="active" aria-pressed="true" title="단계별 공식·계산·표까지 자세한 풀이">상세</button>
-      <button type="button" data-detail="concise" aria-pressed="false" title="핵심만 빠르게 간결한 풀이">간결</button>
-    </div>
-    <button class="tool-icon" id="btnCheat" type="button" title="공식·기준서" aria-label="공식·기준서">📌</button>
+    <button class="ws-pill on" id="btnWebSearch" type="button" aria-pressed="true" title="🌐 최신 개정 웹검색 켜짐 — 누르면 끄기" aria-label="최신 개정 웹검색 끄기">
+      <span class="ws-ico" aria-hidden="true">🌐</span><span class="ws-state" id="btnWebSearchState" aria-hidden="true">ON</span>
+    </button>
   </section>
 
   <main class="chat" id="chatScroll">
@@ -94,17 +74,17 @@
         <button class="btn primary small" id="welcomeSettings">키 넣으러 가기</button>
       </div>
       <div class="examples" id="examples">
-        <button class="example" data-subject="calc" data-text="중급회계: 유형자산 재평가모형에서 감가상각누계액 처리를 예시로 설명해줘">
+        <button class="example" data-subject="inter" data-text="중급회계: 유형자산 재평가모형에서 감가상각누계액 처리를 예시로 설명해줘">
           <b>중급회계</b><span>재평가모형 감가상각누계액 처리</span>
         </button>
-        <button class="example" data-subject="calc" data-text="원가관리회계: 배부차이 조정 계산 문제를 짧은 예시로 풀어줘">
+        <button class="example" data-subject="cost" data-text="원가관리회계: 배부차이 조정 계산 문제를 짧은 예시로 풀어줘">
           <b>원가관리회계</b><span>배부차이 조정 계산 예시</span>
         </button>
         <button class="example" data-subject="audit" data-text="회계감사: 감사인의 독립성 위협 유형과 대응 방식을 정리해줘">
           <b>회계감사</b><span>독립성 위협과 대응</span>
         </button>
       </div>
-      <p class="welcome-foot">사진은 보내기 전에 긴 변 1800px로 자동 선명화·압축돼.</p>
+      <p class="welcome-foot">사진은 보내기 전에 긴 변 2048px로 자동 선명화·압축되고, 최대 4장(문제·내 풀이·해답)까지 붙일 수 있어.<br>상단 <b>🌐</b> 버튼을 켜면 최신 개정을 검색해 답변 아래에 출처 링크를 붙여줘.</p>
     </section>
     <div class="messages" id="messages"></div>
   </main>
@@ -114,6 +94,7 @@
       <div class="mini-seg eb-seg" id="enhanceBarSeg" role="group" aria-label="사진 보정 모드">
         <button type="button" data-emode="auto" class="active" aria-pressed="true">선명화 ON</button>
         <button type="button" data-emode="scan" aria-pressed="false">흑백 스캔</button>
+        <button type="button" data-emode="graphic" aria-pressed="false">그림 보존</button>
         <button type="button" data-emode="off" aria-pressed="false">원본</button>
       </div>
       <button class="eb-rot" id="enhanceRot" type="button" title="마지막 사진 90° 회전" aria-label="90도 회전">⟳ 90°</button>
@@ -161,11 +142,13 @@
       <button class="dtab" data-dtab="bookmarks" role="tab" aria-selected="false">⭐ 북마크<span id="bmCount"></span></button>
     </div>
     <div class="drawer-tools" aria-label="학습 도구">
-      <button class="dtool" id="dtoolCheat" type="button"><span>📌</span>공식집</button>
-      <button class="dtool" id="dtoolFlash" type="button"><span>🃏</span>플래시카드</button>
+      <button class="dtool" id="dtoolFlash" type="button"><span>🃏</span>카드</button>
+      <button class="dtool" id="dtoolWeak" type="button"><span>⚠️</span>함정<span class="dtool-badge" id="weakCount" hidden>0</span></button>
+      <button class="dtool" id="dtoolSummary" type="button"><span>📚</span>요약집<span class="dtool-badge" id="sumCount" hidden>0</span></button>
       <button class="dtool" id="dtoolExport" type="button"><span>📤</span>내보내기</button>
     </div>
-    <button class="btn primary wide" id="drawerNew">＋ 새 대화</button>
+    <button class="btn primary wide" id="drawerNew">＋ 새 질문</button>
+    <div class="chat-filters" id="chatFilters" role="tablist" aria-label="과목별 모아보기"></div>
     <div class="chat-list" id="chatList"></div>
     <div class="bm-pane" id="bmPane" hidden>
       <div class="bm-filters" id="bmFilters">
@@ -224,13 +207,34 @@
       </div>
 
       <div class="field">
+        <label>모델 · 추론 강도</label>
+        <div class="chips" id="modelChips"></div>
+        <div class="mini-seg seg-wide" id="effortSeg" role="group" aria-label="추론 강도" style="margin-top:7px">
+          <button type="button" data-effort="none">끔</button>
+          <button type="button" data-effort="low">low</button>
+          <button type="button" data-effort="medium">medium</button>
+          <button type="button" data-effort="high">high</button>
+        </div>
+        <p class="hint">질문을 보내면 과목을 자동 분류해 추천값을 넣어요 — 중급회계·재무관리·원가관리회계 → <b>gpt-6.2-sol · high</b> / 회계감사 → <b>gpt-6.2-sol · medium</b>. 여기서 직접 바꿔도 돼.</p>
+      </div>
+
+      <div class="field">
         <label>사진 자동 선명화</label>
         <div class="mini-seg seg-wide" id="setEnhanceSeg" role="group" aria-label="사진 자동 선명화">
-          <button type="button" data-enhance="auto" class="active" aria-pressed="true">자동 선명 (권장)</button>
+          <button type="button" data-enhance="auto" class="active" aria-pressed="true">자동 선명</button>
           <button type="button" data-enhance="scan" aria-pressed="false">흑백 스캔</button>
+          <button type="button" data-enhance="graphic" aria-pressed="false">그림·도표 보존</button>
           <button type="button" data-enhance="off" aria-pressed="false">끄기</button>
         </div>
-        <p class="hint">문제 사진을 찍거나 고르면 대비·글자 선명도를 자동으로 올려요. 긴 변 1800px 유지 · 첨부 후 미리보기 칩에서 원본/흑백 스캔으로 바로 바꿀 수 있어.</p>
+        <p class="hint">문제 사진을 찍거나 고르면 대비·글자 선명도를 자동으로 올려요. 긴 변 2048px 유지 · 첨부 후 미리보기 칩에서 선명화 ON / 흑백 스캔 / 그림 보존 / 원본으로 바로 바꿀 수 있어.</p>
+      </div>
+
+      <div class="field row-field">
+        <div>
+          <b>🌐 최신 개정 웹검색</b>
+          <p class="hint">답하기 전에 웹을 검색해 K-IFRS(중급회계)·회계감사기준서 최신 개정과 시행일을 반영하고, 답변 아래에 출처 링크를 붙여요. 상단 🌐 버튼으로도 켜고 끌 수 있어요.<br>웹검색 시 검색 결과가 입력 토큰으로 들어가 한 번에 ≈ $0.001~0.002 더 들어요(gpt-6.2-sol 기준).</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="setWebSearch"><span></span></label>
       </div>
 
       <div class="field">
@@ -273,8 +277,16 @@
 
       <div class="field row-field">
         <div>
+          <b>과목 자동 분류</b>
+          <p class="hint">질문 키워드로 중급회계·재무관리·원가관리회계·회계감사·자유를 자동으로 골라 과목별 추천 모델·추론을 넣어요. 과목 버튼을 직접 누르면 수동 고정되고, 여기서 다시 켤 수 있어요.</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="setAutoSubject"><span></span></label>
+      </div>
+
+      <div class="field row-field">
+        <div>
           <b>과목 바꿀 때 추천 모델 자동 전환</b>
-          <p class="hint">계산 3과목 → gpt-6.2-sol · high / 회계감사 → gpt-6.2-sol · medium. 바꾼 뒤 모델 칩으로 직접 바꿔도 돼.</p>
+          <p class="hint">중급회계·재무관리·원가관리회계 → gpt-6.2-sol · high / 회계감사 → gpt-6.2-sol · medium.</p>
         </div>
         <label class="switch"><input type="checkbox" id="setAutoModel"><span></span></label>
       </div>
@@ -307,7 +319,7 @@
       </div>
 
       <p class="about">
-        CPA 풀이 v1.2.3 · 최근 16개 메시지까지 문맥으로 보내.<br>
+        CPA 풀이 v1.2.4 · 최근 16개 메시지까지 문맥으로 보내.<br>
         예상 비용은 APIMaster 최저 공개 단가(2026-12-25 기준)로 계산한 추정치야. 캐시 토큰은 입력가 10%로 계산.
       </p>
     </div>
@@ -339,21 +351,6 @@
     <button class="icon-btn small" id="costPopClose" type="button" aria-label="닫기">✕</button>
   </div>
   <div id="costPopBody"></div>
-</div>
-
-<!-- 공식·기준서 -->
-<div class="modal" id="cheatModal" hidden>
-  <div class="modal-backdrop" data-close="cheat"></div>
-  <div class="sheet cheat-sheet" role="dialog" aria-label="공식·기준서">
-    <div class="sheet-head">
-      <b>📌 공식·기준서</b>
-      <button class="icon-btn" data-close="cheat" aria-label="닫기">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
-      </button>
-    </div>
-    <div class="cheat-tabs" id="cheatTabs" role="tablist"></div>
-    <div class="sheet-body cheat-body" id="cheatBody"></div>
-  </div>
 </div>
 
 <!-- 플래시카드 -->
@@ -445,13 +442,64 @@
   <img id="lightboxImg" alt="첨부 사진">
 </div>
 
+<!-- 자주 헷갈리는 함정 (약점 모아보기) -->
+<div class="modal" id="weakModal" hidden>
+  <div class="modal-backdrop" data-close="weak"></div>
+  <div class="sheet" role="dialog" aria-label="자주 헷갈리는 함정">
+    <div class="sheet-head">
+      <b>⚠️ 자주 헷갈리는 함정</b>
+      <button class="icon-btn" data-close="weak" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body" id="weakBody"></div>
+    <div class="bm-detail-foot">
+      <span class="weak-foot-hint">“여기 헷갈려”를 누른 단계가 자동 저장되고, 다음 질문의 시스템 프롬프트에 반영돼.</span>
+      <button class="btn ghost danger-text small" id="weakClearAll" type="button">전체 삭제</button>
+    </div>
+  </div>
+</div>
+
+<!-- 내 요약집 — 핵심 공식·기준서 북마크 -->
+<div class="modal" id="summaryModal" hidden>
+  <div class="modal-backdrop" data-close="summary"></div>
+  <div class="sheet" role="dialog" aria-label="내 요약집">
+    <div class="sheet-head">
+      <b>📚 내 요약집</b>
+      <button class="icon-btn" data-close="summary" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="sum-search">
+      <input id="sumSearch" type="text" placeholder="요약집 검색 (제목·내용·과목)" autocomplete="off" enterkeyhint="search" aria-label="요약집 검색">
+    </div>
+    <div class="sum-filters" id="sumFilters" role="tablist" aria-label="과목 필터"></div>
+    <div class="sheet-body" id="sumBody"></div>
+  </div>
+</div>
+
+<!-- 🔍 검산 -->
+<div class="modal" id="verifyModal" hidden>
+  <div class="modal-backdrop" data-close="verify"></div>
+  <div class="sheet verify-sheet" role="dialog" aria-label="검산">
+    <div class="sheet-head">
+      <b>🔍 검산</b>
+      <button class="icon-btn" data-close="verify" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="verify-pick" id="verifyPick"></div>
+    <div class="sheet-body" id="verifyBody"></div>
+  </div>
+</div>
+
 <div class="toast" id="toast" hidden></div>
 
 <noscript><p style="padding:24px">이 앱은 JavaScript가 필요해.</p></noscript>
 
 <script defer src="https://cdn.jsdelivr.net/npm/marked@18.4.4/lib/marked.umd.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
-<script defer src="./data.js?v=1.2.3"></script>
-<script defer src="./app.js?v=1.2.3"></script>
+<script defer src="./data.js?v=1.2.4"></script>
+<script defer src="./app.js?v=1.2.4"></script>
 </body>
 </html>

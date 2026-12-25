@@ -6,21 +6,26 @@
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.2.3';
+  const APP_VERSION = '1.2.4';
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
   const LS_BOOKMARKS = 'cpaStudy.bookmarks.v1';
   const LS_USAGE = 'cpaStudy.usage.v1';
+  const LS_WEAKNESS = 'cpaStudy.weakness.v1';   // 자주 헷갈리는 함정 (v1.2.4)
+  const LS_SUMMARY = 'cpaStudy.summary.v1';     // 내 요약집 — 핵심 공식·기준서 북마크 (v1.2.4)
   const DEFAULT_BASE = 'https://api.openlux.ai/v1';
   const HISTORY_LIMIT = 16;      // 문맥으로 보낼 최근 메시지 수
-  const MAX_IMAGES = 3;          // 메시지당 첨부 사진 수
-  const MAX_IMAGE_SIDE = 1800;   // 사진 리사이즈 최대 변 (작은 숫자·첨자·분수선 보존)
-  const ENHANCE_QUALITY = 0.9;   // 보정·리사이즈 사진 JPEG 품질 (0.88~0.92)
+  const MAX_IMAGES = 4;          // 메시지당 첨부 사진 수 (v1.2.4: 3 → 4장)
+  const MAX_IMAGE_SIDE = 2048;   // 사진 리사이즈 최대 변 (v1.2.4: 1800 → 2048, 작은 글씨·도표 경계선 보존)
+  const ENHANCE_QUALITY = 0.92;  // 보정·리사이즈 사진 JPEG 품질 (v1.2.4: 0.9 → 0.92)
   const BASE_QUALITY = 0.92;     // 보정 전 원본(베이스) JPEG 품질
-  const CROP_QUALITY = 0.9;      // 잘라낸 사진 JPEG 품질
-  const ENHANCE_MODES = ['auto', 'scan', 'off']; // 자동 선명 / 흑백 스캔 / 원본
-  const ENHANCE_LABEL = { auto: '자동 선명 (권장)', scan: '흑백 스캔', off: '끄기' };
+  const CROP_QUALITY = 0.92;     // 잘라낸 사진 JPEG 품질
+  const ENHANCE_MODES = ['auto', 'scan', 'graphic', 'off']; // 자동 선명 / 흑백 스캔 / 그림·도표 보존 / 원본
+  const ENHANCE_LABEL = { auto: '자동 선명 (권장)', scan: '흑백 스캔', graphic: '그림·도표 보존', off: '끄기' };
+  const IMAGE_LABELS = ['문제', '내 풀이', '해답', '참고'];  // 사진 썸네일 라벨 (탭하면 다음 라벨로)
+  const MAX_WEAKNESS = 60;       // 자주 헷갈리는 함정 최대 보관 수
+  const MAX_SUMMARY = 200;       // 내 요약집 최대 보관 수
   const CACHE_RATE = 0.1;        // 캐시 토큰은 입력가의 10%로 추정
   const DAY_MS = 86400000;
   const DEFAULT_BUDGET = 2.0;    // 이번 달 예산 기본값 (USD)
@@ -40,13 +45,71 @@
     { label: '비슷한 변형 문제', text: '같은 유형의 비슷한 변형 문제 하나 내줘.' },
   ];
 
+  // "안 와닿아" 3단 재설명 칩 (v1.2.4) — 이해 확인 퀴즈는 넣지 않는다
+  const REFRAME_CHIPS = [
+    { label: '🌱 초등 비유로', text: '[안 와닿아 · 초등 비유로] 전문용어를 빼고 초등학생도 바로 이해할 비유로 이 문제를 처음부터 다시 설명해줘. 비유가 끝나면 실제 용어와 한 줄로 연결해줘.' },
+    { label: '🔢 작은 숫자로', text: '[안 와닿아 · 작은 숫자로] 100원·1,000원 같은 작은 숫자 미니 예제로 바꿔서 단계별로 다시 계산해줘. 각 단계마다 왜 그 연산을 하는지 한 줄씩 붙여줘.' },
+    { label: '🔄 다른 접근법', text: '[안 와닿아 · 다른 접근법] 지금 설명과 다른 길로 다시 설명해줘. 예: 분개 ↔ T계정, 공식 ↔ 직관(원리), 표 ↔ 그림 순서. 결론이 같다는 것까지 보여줘.' },
+  ];
+
+  // 최신 개정 웹검색 지시문 (v1.2.4) — 대상은 남은 4과목: 중급회계(K-IFRS)·재무관리·원가관리회계·회계감사(감사기준서)
+  const SEARCH_PROMPTS = {
+    calc: '[최신 개정 검색] 답하기 전에 검색 결과로 K-IFRS(중급회계) 최신 개정·시행일을 확인해 반영해. 개정 기준서 번호·시행일·공표일은 확인된 검색 결과만 근거로 쓰고 본문에 출처 링크([기관명](URL))를 밝혀. 재무관리·원가관리회계는 최신 개정보다 문제의 가정과 계산 논리를 우선해. 검색으로 확인되지 않은 개정·숫자는 지어내지 말고 “원문 확인 필요”라고 써.',
+    audit: '[최신 개정 검색] 답하기 전에 검색 결과로 회계감사기준서 최신 개정·시행일을 확인해 반영해. 기준서 번호·문단·시행일은 확인된 검색 결과만 근거로 쓰고 본문에 출처 링크([기관명](URL))를 밝혀. 검색으로 확인되지 않은 개정·번호는 지어내지 말고 “원문 확인 필요”라고 써.',
+    free: '[최신 개정 검색] 최신 정보·개정 여부는 웹 검색 결과를 근거로 답하고 본문에 출처 링크([기관명](URL))를 밝혀. 검색 결과로 확인되지 않은 내용은 지어내지 마.',
+  };
+  function searchPromptFor(subject) { return SEARCH_PROMPTS[kindOfSubject(subject)] || SEARCH_PROMPTS.free; }
+  // 버튼 없이 말로 하는 요청(채점해줘 / 힌트만) 처리 — 모든 답변에 한 줄로 붙는다 (v1.2.4)
+  const GENERAL_PROMPT = '사용자가 “채점해줘”라고 하면 내 풀이의 틀린 줄·누락 조건·정답만 짚어주고, “힌트만”이라고 하면 정답·최종 숫자 없이 첫 줄 식과 핵심 조건만 힌트로 줘. “짧게”·“핵심만”이라고 하면 그 답변만 간결하게 답해.';
+
+  // 🔍 검산 (v1.2.4) — 답안을 다른 모델로 숫자·조건·기준서만 재검증
+  const VERIFY_MODELS = [
+    { id: 'gpt-6.3-astra', hint: '기본 · 4× 단가' },
+    { id: 'claude-opus-5-6', hint: '초고난도 · 14× 단가' },
+  ];
+  const VERIFY_SYSTEM = '너는 CPA 답안 검산 담당이야. 바로 위 풀이의 숫자·계산·조건 해석·기준서 번호가 맞는지만 검증해. 풀이 전체를 다시 쓰지 말고 틀린 것만 짚어. 아래 마크다운 형식을 지켜 한국어로 답해.\n' +
+    '## 🔍 검산 결과\n**판정**: ✅ 오류 없음  (또는 ❌ 오류 N곳)\n' +
+    '## ❌ 오류 목록\n| 위치 | 틀린 내용 | 올바른 값·근거 |\n|---|---|---|\n(없으면 “없음”)\n' +
+    '## ⚠️ 확인 필요\n검산으로 확정하지 못한 부분만. 없으면 “없음”.\n' +
+    '숫자는 직접 다시 계산해 검증하고, 문제에 없는 조건은 지어내지 마. 검산 대상은 중급회계(K-IFRS)·재무관리·원가관리회계·회계감사야.';
+  const VERIFY_PROMPT = '[검산] 위 내 질문과 바로 앞 답안 풀이를 다시 계산해서 숫자·조건·기준서 오류만 검증해줘. 오류가 없으면 판정을 “✅ 오류 없음”으로 짧게 써.';
+
   // 과목을 바꿀 때 자동으로 맞춰 줄 추천 모델·추론 강도
   // APIMaster 2026-12-25 기준: 회계감사도 claude-sonnet-5-5(6배) 대신 gpt-6.2-sol로 가성비 최적화
   const RECOMMEND = {
     calc: { model: 'gpt-6.2-sol', effort: 'high' },
     audit: { model: 'gpt-6.2-sol', effort: 'medium' },
   };
-  const SUBJECT_LABEL = { calc: '계산 3과목', audit: '회계감사', free: '자유 질문' };
+  // 과목 (v1.2.4): 남은 4과목 + 자유. 기존 'calc'는 호환용으로 남기고 '계산(기존)'으로 표시
+  const SUBJECTS = [
+    { id: 'inter', label: '중급회계', seg: '중급회계' },
+    { id: 'fm', label: '재무관리', seg: '재무관리' },
+    { id: 'cost', label: '원가관리회계', seg: '원가관리' },
+    { id: 'audit', label: '회계감사', seg: '회계감사' },
+    { id: 'free', label: '자유', seg: '자유' },
+  ];
+  const SUBJECT_IDS = ['inter', 'fm', 'cost', 'audit', 'free'];
+  const SUBJECT_LABEL = { inter: '중급회계', fm: '재무관리', cost: '원가관리회계', audit: '회계감사', free: '자유', calc: '계산(기존)' };
+  function kindOfSubject(s) { return s === 'audit' ? 'audit' : (s === 'free' ? 'free' : 'calc'); }
+  function normalizeSubject(s) { return SUBJECT_LABEL[s] ? s : 'inter'; }
+  // 질문 키워드로 과목 자동 분류 (중급회계 · 재무관리 · 원가관리회계 · 회계감사 · 자유)
+  const SUBJECT_RULES = [
+    ['audit', /감사기준|KSA|적정의견|부적정의견|한정의견|감사인|감사위험|감사계획|중요성|계속기업|내부통제|독립성|감사보고서|핵심감사사항|KAM|분식회계|감사증거|표본감사|위험평가|전문가의 활용|외부감사|감사조서|부정으로 인한|회계감사/g],
+    ['cost', /원가관리|제조간접|배부차이|배부율|예정배부|표준원가|차이분석|CVP|공헌이익|활동기준|ABC|종합원가|개별원가|제조원가|직접노무|기계시간|직접재료|변동원가|고정원가|한계원가|손익분기|직접원가|가공원가|재공품|원가계산|배부/g],
+    ['fm', /재무관리|NPV|IRR|WACC|CAPM|베타|β|자본구조|배당평가|듀레이션|현가|미래가치|연금|레버리지|MM이론|포트폴리오|자본예산|운전자본|가중평균자본비용|현금흐름할인|주가평가|채권가치|위험과 수익|선도이자율|피셔/g],
+    ['inter', /K-IFRS|IFRS|기준서|재무상태표|포괄손익|유형자산|무형자산|리스|수익인식|충당부채|법인세회계|이연법인세|주당이익|금융상품|재고자산|사업결합|영업권|투자부동산|감가상각|재평가|우발부채|현금흐름표|희석|손상차손|종업원급여|주식기준보상|순확정급여|충당|보통주|기타포괄손익|중급회계/g],
+  ];
+  function classifySubject(text) {
+    const t = String(text || '');
+    if (!t.trim()) return null;
+    let best = null, bestScore = 0;
+    for (const r of SUBJECT_RULES) {
+      const m = t.match(r[1]);
+      const score = m ? m.length : 0;
+      if (score > bestScore) { bestScore = score; best = r[0]; }
+    }
+    return bestScore > 0 ? best : null;
+  }
 
   // APIMaster 최저 General API 단가 (USD / 1M 토큰, 입력/출력) — 2026-12-25 기준
   const MODEL_PRESETS = [
@@ -87,7 +150,7 @@
   function systemPromptFor(subject, detail) {
     const d = detail === 'concise' ? 'concise' : 'detail';
     const set = SYSTEM_PROMPTS[d] || SYSTEM_PROMPTS.detail;
-    return set[subject] || '';
+    return set[kindOfSubject(subject)] || '';
   }
 
   /* ───────────────────────── 상태 ───────────────────────── */
@@ -97,17 +160,20 @@
       baseUrl: DEFAULT_BASE,
       model: 'gpt-6.2-sol',
       effort: 'high',
-      subject: 'calc',
+      subject: 'inter',
+      subjectAuto: true,    // 질문 키워드로 과목 자동 분류 (수동으로 과목을 누르면 꺼짐)
       customModels: [],
       maxTokens: '',
       effortAll: false,
       autoModel: true,
       noEffortModels: [],
       noUsageModels: [],
+      noSearchModels: [],   // web_search_options를 거부한 모델 (자동으로 빼고 보냄)
+      webSearch: true,      // 🌐 최신 개정 웹검색 (v1.2.4 기본 ON)
       theme: 'light',       // 'light' | 'dark' | 'system'
       fontSize: 'normal',   // 'small' | 'normal' | 'large'
       mode: '',             // '' | 'grade' | 'hint'
-      enhance: 'auto',      // 사진 자동 선명화 기본값: 'auto' | 'scan' | 'off'
+      enhance: 'auto',      // 사진 자동 선명화 기본값: 'auto' | 'scan' | 'graphic' | 'off'
       detail: 'detail',     // 답변 스타일: 'detail'(상세 풀이, 기본) | 'concise'(간결)
     };
   }
@@ -122,8 +188,12 @@
   if (!Array.isArray(settings.customModels)) settings.customModels = [];
   if (!Array.isArray(settings.noEffortModels)) settings.noEffortModels = [];
   if (!Array.isArray(settings.noUsageModels)) settings.noUsageModels = [];
+  if (!Array.isArray(settings.noSearchModels)) settings.noSearchModels = [];
+  if (typeof settings.webSearch !== 'boolean') settings.webSearch = true;
   if (settings.theme !== 'dark' && settings.theme !== 'system') settings.theme = 'light';
   if (['small', 'normal', 'large'].indexOf(settings.fontSize) === -1) settings.fontSize = 'normal';
+  if (!SUBJECT_LABEL[settings.subject]) settings.subject = 'inter';
+  if (typeof settings.subjectAuto !== 'boolean') settings.subjectAuto = true;
   if (settings.mode !== 'grade' && settings.mode !== 'hint') settings.mode = '';
   if (ENHANCE_MODES.indexOf(settings.enhance) === -1) settings.enhance = 'auto';
   if (DETAIL_MODES.indexOf(settings.detail) === -1) settings.detail = 'detail';
@@ -199,6 +269,132 @@
   }
   function isBookmarked(messageId) { return bookmarks.some(b => b.messageId === messageId); }
 
+  /* ───────────────────────── 자주 헷갈리는 함정 (약점) 저장 v1.2.4 ───────────────────────── */
+  function loadWeakness() {
+    try {
+      const a = JSON.parse(localStorage.getItem(LS_WEAKNESS) || '[]');
+      return Array.isArray(a) ? a.filter(w => w && typeof w === 'object' && w.id && w.text).map(w => ({
+        id: String(w.id), text: String(w.text), label: String(w.label || ''), subject: w.subject || 'free',
+        count: Number(w.count) || 1, createdAt: Number(w.createdAt) || Date.now(),
+      })) : [];
+    } catch (e) { return []; }
+  }
+  let weaknesses = loadWeakness();
+  function saveWeakness() {
+    try { localStorage.setItem(LS_WEAKNESS, JSON.stringify(weaknesses)); return true; }
+    catch (e) { toast('약점을 저장하지 못했어 (저장 공간 부족)'); return false; }
+  }
+  function sameWeakKey(a, b) {
+    const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    return norm(a.label) === norm(b.label) && norm(a.text).slice(0, 60) === norm(b.text).slice(0, 60);
+  }
+  function addWeakness(item) {
+    const text = String(item && item.text || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (!text) return null;
+    const label = String(item.label || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const hit = weaknesses.find(w => sameWeakKey(w, { label: label, text: text }));
+    if (hit) { hit.count += 1; hit.createdAt = Date.now(); saveWeakness(); return hit; }
+    const w = { id: uid(), text: text, label: label, subject: item.subject || settings.subject || 'free', count: 1, createdAt: Date.now() };
+    weaknesses.unshift(w);
+    if (weaknesses.length > MAX_WEAKNESS) weaknesses = weaknesses.slice(0, MAX_WEAKNESS);
+    saveWeakness();
+    return w;
+  }
+  function removeWeakness(id) {
+    weaknesses = weaknesses.filter(w => w.id !== id);
+    saveWeakness();
+  }
+  function weaknessCountForSubject(subj) { return weaknesses.filter(w => w.subject === subj).length; }
+
+  // 지금 질문과 관련 있는 약점만 골라낸다 (같은 과목 우선 + 질문 단어가 겹치면 가산)
+  function relevantWeaknesses(subject, queryText) {
+    const q = String(queryText || '').toLowerCase();
+    const tokens = q.match(/[가-힣a-zA-Z0-9]{2,}/g) || [];
+    const scored = [];
+    for (const w of weaknesses) {
+      let score = 0;
+      if (w.subject === subject) score += 2;
+      const hay = (w.label + ' ' + w.text).toLowerCase();
+      for (const t of tokens) if (hay.indexOf(t) !== -1) score += 1;
+      if (score > 0) scored.push({ w: w, score: score });
+    }
+    scored.sort((a, b) => (b.score - a.score) || (b.w.createdAt - a.w.createdAt));
+    return scored.slice(0, 3).map(x => x.w);
+  }
+  function weaknessPromptFor(list) {
+    if (!list || !list.length) return '';
+    const lines = list.map((w, i) => '  ' + (i + 1) + '. ' + (w.label ? '[' + w.label + '] ' : '') + w.text).join('\n');
+    return '[자주 헷갈리는 함정 · 지난번에 놓친 조건 먼저 주의]\n' + lines +
+      '\n답할 때 이 조건들을 먼저 확인하고, 해당되면 결론 바로 다음에 “⚠️ 지난번에 놓친 조건”을 짚어줘.';
+  }
+
+  /* ───────────────────────── 내 요약집 — 핵심 공식·기준서 북마크 v1.2.4 ───────────────────────── */
+  function loadSummary() {
+    try {
+      const a = JSON.parse(localStorage.getItem(LS_SUMMARY) || '[]');
+      return Array.isArray(a) ? a.filter(s => s && typeof s === 'object' && s.id && (s.md || s.text)).map(s => ({
+        id: String(s.id), msgId: String(s.msgId || ''), chatId: String(s.chatId || ''), key: String(s.key || ''),
+        subject: s.subject || 'free', detail: s.detail || '', label: String(s.label || ''),
+        md: String(s.md || ''), text: String(s.text || ''), createdAt: Number(s.createdAt) || Date.now(),
+      })) : [];
+    } catch (e) { return []; }
+  }
+  let summaries = loadSummary();
+  function saveSummary() {
+    try { localStorage.setItem(LS_SUMMARY, JSON.stringify(summaries)); return true; }
+    catch (e) { toast('요약집을 저장하지 못했어 (저장 공간 부족)'); return false; }
+  }
+  function summaryKeyOf(msgId, key) { return String(msgId || '') + ':' + String(key || ''); }
+  function isInSummary(msgId, key) { return summaries.some(s => summaryKeyOf(s.msgId, s.key) === summaryKeyOf(msgId, key)); }
+  function addSummary(item) {
+    const key = summaryKeyOf(item.msgId, item.key);
+    if (summaries.some(s => summaryKeyOf(s.msgId, s.key) === key)) return null;
+    const s = {
+      id: uid(), msgId: String(item.msgId || ''), chatId: String(item.chatId || ''), key: String(item.key || ''),
+      subject: item.subject || settings.subject || 'free', detail: item.detail || '', label: String(item.label || '').slice(0, 80),
+      md: String(item.md || ''), text: String(item.text || ''), createdAt: Date.now(),
+    };
+    summaries.unshift(s);
+    if (summaries.length > MAX_SUMMARY) summaries = summaries.slice(0, MAX_SUMMARY);
+    saveSummary();
+    return s;
+  }
+  function removeSummary(id) { summaries = summaries.filter(s => s.id !== id); saveSummary(); }
+
+  // 원문 마크다운을 제목 단위로 잘라 둔다 — ## / ### 블록을 요약집에 그대로 보관하기 위해
+  function markdownHeadings(content) {
+    const lines = String(content || '').split('\n');
+    const heads = [];
+    let inCode = false;
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      if (/^\s*```/.test(ln)) { inCode = !inCode; continue; }
+      if (inCode) continue;
+      let m = /^(#{2,3})\s+(.*)$/.exec(ln);
+      if (m) heads.push({ line: i, level: m[1].length, title: m[2].trim() });
+    }
+    const segs = heads.map((h, idx) => {
+      const end = idx + 1 < heads.length ? heads[idx + 1].line : lines.length;
+      return { level: h.level, title: h.title, md: lines.slice(h.line, end).join('\n').replace(/\s+$/, '') };
+    });
+    return segs;
+  }
+  // 요약집 상세 과목: 과목 모드 + 내용 키워드로 4과목 중 하나를 추정
+  function detailSubjectOf(subject, text) {
+    const t = String(text || '');
+    const rules = [
+      ['회계감사', /KSA|감사기준|회계감사기준|감사인|적정의견|중요성|감사위험|계속기업|내부통제|독립성/],
+      ['원가관리회계', /원가관리|제조간접|배부차이|배부율|표준원가|차이분석|CVP|공헌이익|활동기준|종합원가|개별원가/],
+      ['재무관리', /재무관리|NPV|IRR|WACC|CAPM|베타|자본구조|배당평가|듀레이션|현가|미래가치|영구연금|레버리지/],
+      ['중급회계', /K-IFRS|기준서|재무상태표|포괄손익|유형자산|무형자산|리스|수익인식|충당부채|법인세|주당이익|금융상품|재고자산|사업결합|영업권/],
+    ];
+    for (const r of rules) if (r[1].test(t)) return r[0];
+    if (subject === 'audit') return '회계감사';
+    if (subject === 'calc') return '중급회계';
+    return '기타';
+  }
+  const DETAIL_SUBJECTS = ['중급회계', '재무관리', '원가관리회계', '회계감사', '기타'];
+
   /* ───────────────────────── 사용량 원장 (오늘·이번 달 비용) ───────────────────────── */
   function defaultUsage() { return { v: 1, budget: DEFAULT_BUDGET, days: {} }; }
   function loadUsage() {
@@ -252,6 +448,7 @@
   let stopStreamFn = null;
   let drawerTab = 'chats';    // 'chats' | 'bookmarks'
   let bmFilter = 'all';       // 'all' | 'calc' | 'audit' | 'free'
+  let chatFilter = 'all';     // 'all' | 'inter' | 'fm' | 'cost' | 'audit' | 'free' | 'calc'
   let bmTagFilter = 'all';    // 'all' | '#태그'
   let bmDueOnly = false;      // 오늘 복습만
   let drawerQuery = '';       // 드로어 검색어 (대화·북마크 공용)
@@ -283,7 +480,9 @@
   const chatMetaEl = el('chatMeta');
   const modelChips = el('modelChips');
   const subjectSeg = el('subjectSeg');
-  const effortSelect = el('effortSelect');
+  const effortSeg = el('effortSeg');
+  const setAutoSubject = el('setAutoSubject');
+  const chatFiltersEl = el('chatFilters');
   const chatScroll = el('chatScroll');
   const welcomeEl = el('welcome');
   const keyCard = el('keyCard');
@@ -322,13 +521,24 @@
   const toastEl = el('toast');
   const modeChipsEl = el('modeChips');
   const detailSeg = el('detailSeg');
+  const btnWebSearch = el('btnWebSearch');
+  const btnWebSearchState = el('btnWebSearchState');
+  const setWebSearchBox = el('setWebSearch');
+  const weakModal = el('weakModal');
+  const weakBody = el('weakBody');
+  const summaryModal = el('summaryModal');
+  const sumBody = el('sumBody');
+  const sumSearch = el('sumSearch');
+  const sumFilters = el('sumFilters');
+  const verifyModal = el('verifyModal');
+  const verifyPick = el('verifyPick');
+  const verifyBody = el('verifyBody');
   const drawerSearch = el('drawerSearch');
   const drawerSearchClear = el('drawerSearchClear');
   const bmTagFiltersEl = el('bmTagFilters');
   const bmDueChip = el('bmDueChip');
   const reviewBadge = el('reviewBadge');
   const costPopover = el('costPopover');
-  const cheatModal = el('cheatModal');
   const flashModal = el('flashModal');
   const compareModal = el('compareModal');
   const camModal = el('camModal');
@@ -370,13 +580,22 @@
       `<button class="chip${m.id === settings.model ? ' active' : ''}" data-model="${esc(m.id)}" title="${esc(m.id)}"><b>${esc(m.id)}</b><span>${esc(m.hint)}</span></button>`
     ).join('');
   }
+  function renderEffortUI() {
+    if (!effortSeg) return;
+    effortSeg.querySelectorAll('button[data-effort]').forEach(b => {
+      const on = b.dataset.effort === (settings.effort || 'high');
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
   function renderSubject() {
     subjectSeg.querySelectorAll('.seg-btn').forEach(b => {
       const on = b.dataset.subject === settings.subject;
       b.classList.toggle('active', on);
       b.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    effortSelect.value = settings.effort || 'high';
+    renderEffortUI();
+    renderSearchUI();
   }
 
   /* ───────────────────────── 테마 · 글자 크기 ───────────────────────── */
@@ -430,6 +649,33 @@
     toast('답변 스타일: ' + DETAIL_LABEL[d], 1500);
   }
 
+  /* ───────────────────────── 최신 개정 웹검색 토글 (v1.2.4) ───────────────────────── */
+  function webSearchActive(model) {
+    if (!settings.webSearch) return false;
+    const m = model || settings.model;
+    if ((settings.noSearchModels || []).indexOf(m) !== -1) return false;
+    return true;
+  }
+  function renderSearchUI() {
+    const on = !!settings.webSearch;
+    if (btnWebSearch) {
+      btnWebSearch.classList.toggle('on', on);
+      btnWebSearch.classList.toggle('off', !on);
+      btnWebSearch.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btnWebSearch.title = on ? '🌐 최신 개정 웹검색 켜짐 — 누르면 끄기' : '🌐 최신 개정 웹검색 꺼짐 — 누르면 켜기';
+      btnWebSearch.setAttribute('aria-label', '최신 개정 웹검색 ' + (on ? '끄기' : '켜기'));
+    }
+    if (btnWebSearchState) btnWebSearchState.textContent = on ? 'ON' : 'OFF';
+    if (setWebSearchBox) setWebSearchBox.checked = on;
+  }
+  function setWebSearch(on, silent) {
+    settings.webSearch = !!on;
+    saveSettings();
+    renderSearchUI();
+    if (!silent) toast(settings.webSearch ? '🌐 최신 개정 웹검색 켬 · 답변에 출처 링크가 붙어' : '웹검색 끔 · 내 지식만으로 답해 (더 저렴)', 1700);
+  }
+  function toggleWebSearch() { setWebSearch(!settings.webSearch); }
+
   /* ───────────────────────── 풀이 모드 (채점 · 힌트만) ───────────────────────── */
   function renderModes() {
     if (!modeChipsEl) return;
@@ -454,23 +700,46 @@
     else toast('기본 모드로 돌아왔어', 1300);
   }
 
-  // 과목 변경 + (설정이 켜져 있으면) 추천 모델·추론 강도 자동 전환
-  function setSubject(subj) {
-    settings.subject = subj;
+  // 과목 변경 + (설정이 켜져 있으면) 추천 모델·추론 강도 자동 전환. 수동으로 누르면 자동 분류를 잠근다
+  function applySubjectRecommend(subj) {
     let switched = false;
-    const rec = RECOMMEND[subj];
+    const rec = RECOMMEND[kindOfSubject(subj)];
     if (settings.autoModel !== false && rec && (settings.model !== rec.model || settings.effort !== rec.effort)) {
       settings.model = rec.model;
       settings.effort = rec.effort;
       switched = true;
     }
+    return switched;
+  }
+  function setSubject(subj, opts) {
+    if (!SUBJECT_LABEL[subj]) return;
+    settings.subject = subj;
+    const manual = !(opts && opts.auto);
+    if (manual) settings.subjectAuto = false; // 직접 고르면 수동 고정
+    const switched = applySubjectRecommend(subj);
     saveSettings();
     renderSubject();
-    if (switched) {
+    renderChips();
+    updateHeader();
+    if (manual) toast('과목 수동 고정: ' + SUBJECT_LABEL[subj] + (switched ? ' → ' + settings.model + ' · ' + settings.effort : ''), 1900);
+    else if (switched) toast('과목 자동 분류: ' + SUBJECT_LABEL[subj] + ' → ' + settings.model + ' · ' + settings.effort, 1900);
+  }
+  // 질문 키워드로 과목을 자동 분류하고 추천 모델·추론을 적용 (v1.2.4)
+  function applyAutoSubject(text) {
+    if (settings.subjectAuto === false) return null;
+    const det = classifySubject(text);
+    if (!det) return null;
+    if (det !== settings.subject) {
+      settings.subject = det;
+      applySubjectRecommend(det);
+      saveSettings();
+      renderSubject();
       renderChips();
       updateHeader();
-      toast((SUBJECT_LABEL[subj] || subj) + ' → ' + settings.model + ' · ' + settings.effort, 1800);
+      const rec = RECOMMEND[kindOfSubject(det)];
+      toast('과목 자동 분류: ' + SUBJECT_LABEL[det] + (settings.autoModel !== false && rec ? ' → ' + settings.model + ' · ' + settings.effort : ''), 1800);
     }
+    return det;
   }
 
   /* ───────────────────────── 마크다운 + LaTeX 렌더 ───────────────────────── */
@@ -767,6 +1036,379 @@
     }
   }
 
+  /* ───────────────────────── 단계별 이해 체크 · 약점 · 요약집 (v1.2.4) ───────────────────────── */
+  // md 안의 ##/### 블록과 각 블록의 마지막 요소를 찾는다 (블록 끝에 버튼을 붙이기 위해)
+  function collectStepBlocks(md) {
+    const heads = Array.from(md.querySelectorAll('h2, h3')).filter(h => !h.closest('.verify-box'));
+    const out = [];
+    heads.forEach((h, idx) => {
+      const lvl = h.tagName === 'H2' ? 2 : 3;
+      let end = h, cur = h;
+      while (cur) {
+        const sib = cur.nextElementSibling;
+        if (sib) {
+          if (/^H[123]$/.test(sib.tagName) && (sib.tagName === 'H1' || parseInt(sib.tagName[1], 10) <= lvl)) break;
+          end = sib; cur = sib; continue;
+        }
+        const p = cur.parentElement;
+        if (p && p.classList.contains('answer-card') && p.parentElement === md) { cur = p; continue; }
+        break;
+      }
+      out.push({ key: 's' + idx, heading: h, end: end, level: lvl, title: (h.textContent || '').replace(/\s+/g, ' ').trim() });
+    });
+    return out;
+  }
+  function stepBlockText(b) {
+    if (!b || b.end === b.heading) return b ? b.title : '';
+    try {
+      const r = document.createRange();
+      r.setStartAfter(b.heading);
+      r.setEndAfter(b.end);
+      const frag = r.cloneContents();
+      frag.querySelectorAll('.step-check, .para-star, .katex-mathml').forEach(n => n.remove());
+      const t = (frag.textContent || '').replace(/\s+/g, ' ').trim();
+      return t || b.title;
+    } catch (e) { return b.title; }
+  }
+  function msgById(id) {
+    const chat = getCurrentChat();
+    return chat ? chat.messages.find(x => x.id === id) : null;
+  }
+  function refreshStepBar(bar, state, inSum) {
+    if (!bar) return;
+    bar.classList.toggle('ok', state === 'ok');
+    bar.classList.toggle('conf', state === 'conf');
+    const ok = bar.querySelector('[data-step-ok]');
+    const cf = bar.querySelector('[data-step-conf]');
+    const sm = bar.querySelector('[data-step-sum]');
+    if (ok) { ok.textContent = state === 'ok' ? '✓ 이해됨' : '이해됨 ✓'; ok.setAttribute('aria-pressed', state === 'ok' ? 'true' : 'false'); }
+    if (cf) { cf.textContent = state === 'conf' ? '✓ 다시 설명 받음' : '여기 헷갈려'; cf.setAttribute('aria-pressed', state === 'conf' ? 'true' : 'false'); }
+    if (sm) { sm.textContent = inSum ? '★ 요약집' : '☆ 요약집'; sm.classList.toggle('on', !!inSum); }
+  }
+  function decorateSteps(root) {
+    if (!root) return;
+    const chat = getCurrentChat();
+    if (!chat) return;
+    const nodes = root.classList && root.classList.contains('msg') ? [root] : Array.from(root.querySelectorAll('.msg.assistant'));
+    nodes.forEach(node => {
+      if (node.querySelector('.typing')) return; // 스트리밍 중에는 붙이지 않음
+      const id = node.getAttribute('data-id');
+      const m = chat.messages.find(x => x.id === id);
+      if (!m || !m.content || m.error) return;
+      const md = node.querySelector('.md');
+      if (!md || md.querySelector('.step-check')) return;
+      const blocks = collectStepBlocks(md);
+      blocks.forEach(b => {
+        const state = (m.steps && m.steps[b.key]) || '';
+        const inSum = isInSummary(m.id, b.key);
+        const bar = document.createElement('div');
+        bar.className = 'step-check';
+        bar.setAttribute('data-step-bar', b.key);
+        bar.innerHTML =
+          `<button class="step-btn ok" type="button" data-step-ok="${esc(b.key)}" aria-pressed="false">이해됨 ✓</button>` +
+          `<button class="step-btn conf" type="button" data-step-conf="${esc(b.key)}" aria-pressed="false">여기 헷갈려</button>` +
+          `<button class="step-btn sum" type="button" data-step-sum="${esc(b.key)}" title="이 블록을 내 요약집에 저장">☆ 요약집</button>`;
+        refreshStepBar(bar, state, inSum);
+        b.end.insertAdjacentElement('afterend', bar);
+      });
+      // 문단별 요약집 별(☆) — 최상위 문단에만 가볍게
+      const paras = Array.from(md.querySelectorAll('p')).filter(p => !p.classList.contains('math-only') && !p.closest('.verify-box') && !p.closest('li') && !p.closest('.table-box') && (p.textContent || '').trim().length > 25);
+      paras.forEach((p, i) => {
+        const key = 'p' + i;
+        const inSum = isInSummary(m.id, key);
+        const st = document.createElement('button');
+        st.type = 'button';
+        st.className = 'para-star' + (inSum ? ' on' : '');
+        st.setAttribute('data-para-sum', key);
+        st.title = '이 문단을 내 요약집에 저장';
+        st.setAttribute('aria-label', '이 문단을 내 요약집에 저장');
+        st.textContent = inSum ? '★' : '☆';
+        p.appendChild(st);
+      });
+    });
+  }
+  function stepReexplainText(title, level) {
+    return '[단계 재설명] “' + title + '” ' + (level === 2 ? '부분' : '단계') + '가 헷갈려. 이 ' + (level === 2 ? '부분' : '단계') + '만 더 쉽게 다시 설명해줘: 핵심 조건 → 왜 그렇게 되는지 → 한 줄 예제 순으로.';
+  }
+  function handleStepOk(node, m, key) {
+    const md = node.querySelector('.md');
+    const blocks = md ? collectStepBlocks(md) : [];
+    const b = blocks.find(x => x.key === key);
+    if (!b) return;
+    m.steps = m.steps || {};
+    m.steps[key] = m.steps[key] === 'ok' ? '' : 'ok';
+    saveChats();
+    refreshStepBar(node.querySelector('[data-step-bar="' + key + '"]'), m.steps[key], isInSummary(m.id, key));
+    if (m.steps[key] === 'ok') toast('✓ 이해됨으로 기록했어', 1200);
+  }
+  function handleStepConf(node, m, key) {
+    const md = node.querySelector('.md');
+    const blocks = md ? collectStepBlocks(md) : [];
+    const b = blocks.find(x => x.key === key);
+    if (!b) return;
+    const text = stepBlockText(b).slice(0, 140);
+    const w = addWeakness({ label: b.title, text: text || b.title, subject: m.subject || settings.subject || 'free' });
+    m.steps = m.steps || {};
+    m.steps[key] = 'conf';
+    saveChats();
+    refreshStepBar(node.querySelector('[data-step-bar="' + key + '"]'), 'conf', isInSummary(m.id, key));
+    updateToolBadges();
+    if (w) toast('⚠️ 자주 헷갈리는 함정에 저장했어', 1500);
+    sendQuickText(stepReexplainText(b.title, b.level));
+  }
+  function handleStepSum(node, m, key) {
+    const md = node.querySelector('.md');
+    const blocks = md ? collectStepBlocks(md) : [];
+    const b = blocks.find(x => x.key === key);
+    if (!b) return;
+    if (isInSummary(m.id, key)) {
+      const hit = summaries.find(s => summaryKeyOf(s.msgId, s.key) === summaryKeyOf(m.id, key));
+      if (hit) removeSummary(hit.id);
+      saveChats();
+      refreshStepBar(node.querySelector('[data-step-bar="' + key + '"]'), (m.steps && m.steps[key]) || '', false);
+      updateToolBadges();
+      toast('요약집에서 뺐어', 1200);
+      return;
+    }
+    const segs = markdownHeadings(m.content);
+    const idx = Number(String(key).replace('s', ''));
+    const seg = segs[idx];
+    const raw = (seg && seg.title.replace(/\s+/g, ' ').trim() === b.title) ? seg.md : ('## ' + b.title + '\n\n' + stepBlockText(b));
+    const item = addSummary({
+      msgId: m.id, chatId: (getCurrentChat() || {}).id || '', key: key, subject: m.subject || settings.subject || 'free',
+      detail: detailSubjectOf(m.subject || settings.subject, raw), label: b.title, md: raw, text: stepBlockText(b),
+    });
+    if (item) {
+      refreshStepBar(node.querySelector('[data-step-bar="' + key + '"]'), (m.steps && m.steps[key]) || '', true);
+      updateToolBadges();
+      toast('📚 내 요약집에 저장했어', 1300);
+    }
+  }
+
+  function headingBefore(el) {
+    let cur = el;
+    while (cur && cur.classList && !cur.classList.contains('md')) {
+      let s = cur.previousElementSibling;
+      while (s) { if (/^H[23]$/.test(s.tagName)) return (s.textContent || '').replace(/\s+/g, ' ').trim(); s = s.previousElementSibling; }
+      cur = cur.parentElement;
+    }
+    return '';
+  }
+  function handleParaSum(node, m, key, btn) {
+    if (isInSummary(m.id, key)) {
+      const hit = summaries.find(s => summaryKeyOf(s.msgId, s.key) === summaryKeyOf(m.id, key));
+      if (hit) removeSummary(hit.id);
+      if (btn) { btn.classList.remove('on'); btn.textContent = '☆'; btn.title = '이 문단을 내 요약집에 저장'; }
+      updateToolBadges();
+      toast('요약집에서 뺐어', 1200);
+      return;
+    }
+    const p = btn && btn.parentElement;
+    if (!p) return;
+    const clone = p.cloneNode(true);
+    clone.querySelectorAll('.para-star').forEach(x => x.remove());
+    const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    const hd = headingBefore(p);
+    const item = addSummary({
+      msgId: m.id, chatId: (getCurrentChat() || {}).id || '', key: key, subject: m.subject || settings.subject || 'free',
+      detail: detailSubjectOf(m.subject || settings.subject, (hd + ' ' + text)), label: hd || cleanPreview(text, 30), md: '', text: text,
+    });
+    if (item) {
+      if (btn) { btn.classList.add('on'); btn.textContent = '★'; btn.title = '요약집에서 빼기'; }
+      updateToolBadges();
+      toast('📚 내 요약집에 저장했어', 1300);
+    }
+  }
+
+  /* ── 약점 모아보기 모달 ── */
+  function renderWeakness() {
+    if (!weakBody) return;
+    if (!weaknesses.length) {
+      weakBody.innerHTML = '<div class="empty-note">아직 저장된 함정이 없어.<br>답변의 각 단계 아래 <b>“여기 헷갈려”</b>를 누르면 자동으로 저장되고, 다음 질문에 반영돼.</div>';
+      return;
+    }
+    weakBody.innerHTML = weaknesses.map(w =>
+      `<div class="weak-item" data-weakid="${esc(w.id)}">` +
+        `<div class="weak-main"><b>${esc(w.label || '함정')}</b>` +
+        `<p>${esc(w.text)}</p>` +
+        `<span class="weak-meta">${esc(SUBJECT_LABEL[w.subject] || w.subject || '')} · ${w.count}회 · ${esc(timeLabel(w.createdAt))}</span></div>` +
+        `<button class="btn ghost small" type="button" data-weakdel="${esc(w.id)}">삭제</button>` +
+      `</div>`
+    ).join('');
+  }
+  function openWeakness() { renderWeakness(); weakModal.hidden = false; }
+  function closeWeakness() { weakModal.hidden = true; }
+
+  /* ── 내 요약집 모달 ── */
+  let sumFilter = 'all';
+  let sumQuery = '';
+  function renderSummary() {
+    if (!sumBody) return;
+    const counts = {};
+    summaries.forEach(s => { counts[s.detail || '기타'] = (counts[s.detail || '기타'] || 0) + 1; });
+    const tabs = ['all'].concat(DETAIL_SUBJECTS.filter(d => counts[d]));
+    if (sumFilters) {
+      sumFilters.innerHTML = tabs.map(d => `<button class="sum-filter${sumFilter === d ? ' active' : ''}" type="button" data-sumfilter="${esc(d)}">${d === 'all' ? '전체' : esc(d)} <span>${d === 'all' ? summaries.length : counts[d]}</span></button>`).join('');
+    }
+    const q = sumQuery.trim().toLowerCase();
+    const list = summaries.filter(s => {
+      if (sumFilter !== 'all' && (s.detail || '기타') !== sumFilter) return false;
+      if (!q) return true;
+      return ((s.label || '') + ' ' + (s.md || '') + ' ' + (s.text || '') + ' ' + (s.detail || '')).toLowerCase().indexOf(q) !== -1;
+    });
+    if (!list.length) {
+      sumBody.innerHTML = '<div class="empty-note">' + (summaries.length ? '검색·필터에 맞는 요약이 없어.' : '아직 요약집이 비어 있어.<br>답변의 <b>☆ 요약집</b>(단계·문단)을 누르면 핵심 공식·기준서가 여기로 모여.') + '</div>';
+      return;
+    }
+    sumBody.innerHTML = list.map(s => {
+      const body = s.md ? renderMarkdown(s.md) : ('<p>' + esc(s.text || '') + '</p>');
+      return `<div class="sum-card" data-sumid="${esc(s.id)}">` +
+        `<div class="sum-top"><span class="sum-sub">${esc(s.detail || '기타')}</span><span class="sum-date">${esc(timeLabel(s.createdAt))}</span>` +
+        `<button class="sum-del" type="button" data-sumdel="${esc(s.id)}" aria-label="요약 삭제" title="요약 삭제">🗑</button></div>` +
+        `<div class="md sum-md">${body}</div></div>`;
+    }).join('');
+    fitDisplayMath(sumBody);
+  }
+  function openSummary() { sumQuery = ''; if (sumSearch) sumSearch.value = ''; sumFilter = 'all'; renderSummary(); summaryModal.hidden = false; }
+  function closeSummary() { summaryModal.hidden = true; }
+  function updateToolBadges() {
+    const wc = el('weakCount'), sc = el('sumCount');
+    if (wc) { wc.textContent = String(weaknesses.length); wc.hidden = !weaknesses.length; }
+    if (sc) { sc.textContent = String(summaries.length); sc.hidden = !summaries.length; }
+  }
+
+  /* ───────────────────────── 🔍 검산 (v1.2.4) ───────────────────────── */
+  let verifyState = null;   // { msgId, chatId, model, ctrl, error }
+  function estVerifyCost(m, model) {
+    const u = m && m.usage;
+    if (!u || u.cost == null) return null;
+    const pv = priceFor(model), pa = priceFor(m.model);
+    if (!pv || !pa || !(pa[0] > 0)) return null;
+    const ratio = pv[0] / pa[0];
+    return { cost: u.cost * ratio * 0.9, ratio: ratio };
+  }
+  function verifyHintFor(m) {
+    const vm = VERIFY_MODELS[0];
+    const est = estVerifyCost(m, vm.id);
+    return vm.id + (est ? ' · ≈ ' + fmtUsd(est.cost) + ' (' + (Math.round(est.ratio * 10) / 10) + '× 단가)' : '');
+  }
+  function openVerify(msgId) {
+    if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); return; }
+    const m = msgById(msgId);
+    if (!m || m.role !== 'assistant' || !m.content) return;
+    const cur = m.verify && VERIFY_MODELS.some(v => v.id === m.verify.model) ? m.verify.model : VERIFY_MODELS[0].id;
+    verifyState = { msgId: msgId, chatId: getCurrentChat().id, model: cur, ctrl: null, error: null };
+    verifyModal.hidden = false;
+    renderVerifyModal();
+    if (!(m.verify && m.verify.content && m.verify.model === cur)) startVerify(msgId, cur);
+  }
+  function renderVerifyModal() {
+    if (!verifyPick || !verifyBody || !verifyState) return;
+    const m = msgById(verifyState.msgId);
+    if (!m) return;
+    verifyPick.innerHTML = VERIFY_MODELS.map(v => {
+      const est = estVerifyCost(m, v.id);
+      return `<button class="cmp-chip verify-model-chip${verifyState.model === v.id ? ' active' : ''}" type="button" data-verifymodel="${esc(v.id)}">${esc(v.id)} · ${esc(v.hint)}${est ? ' · ≈ ' + fmtUsd(est.cost) : ''}</button>`;
+    }).join('');
+    const v = verifyState;
+    if (v.error) {
+      verifyBody.innerHTML = `<div class="msg-error">${esc(v.error)}</div>`;
+      return;
+    }
+    const cur = m.verify && m.verify.model === v.model ? m.verify : null;
+    if (cur && cur.pending) {
+      verifyBody.innerHTML = `<div class="typing"><i></i><i></i><i></i><span>${esc(v.model)}가 다시 계산하며 검산 중…</span></div>`;
+      return;
+    }
+    if (cur && cur.content) {
+      const cost = (cur.usage && cur.usage.cost != null) ? ' · ≈ ' + fmtUsd(cur.usage.cost) : '';
+      verifyBody.innerHTML = `<div class="verify-meta">${esc(v.model)}${esc(cost)}</div><div class="md" id="verifyMd">${renderMarkdown(cur.content)}</div>`;
+      fitDisplayMath(verifyBody);
+      return;
+    }
+    verifyBody.innerHTML = '<div class="typing"><i></i><i></i><i></i><span>검산 준비 중…</span></div>';
+  }
+  function closeVerify() {
+    if (verifyState && verifyState.ctrl) { try { verifyState.ctrl.abort(); } catch (e) { /* ignore */ } }
+    if (verifyState) {
+      const chat = chats.find(c => c.id === verifyState.chatId);
+      const aMsg = chat && chat.messages.find(x => x.id === verifyState.msgId);
+      if (aMsg && aMsg.verify && aMsg.verify.pending) { aMsg.verify = null; saveChats(); }
+    }
+    verifyModal.hidden = true;
+    verifyState = null;
+  }
+  async function startVerify(msgId, model) {
+    if (!verifyState || verifyState.msgId !== msgId) return;
+    const chat = chats.find(c => c.id === verifyState.chatId);
+    if (!chat) return;
+    const idx = chat.messages.findIndex(x => x.id === msgId);
+    if (idx < 1) return;
+    const m = chat.messages[idx];
+    if (!m || m.role !== 'assistant' || !m.content) return;
+    if (!settings.apiKey || !settings.apiKey.trim()) { toast('설정에서 API 키를 먼저 넣어줘'); closeVerify(); openSettings(); return; }
+    if (verifyState.ctrl) { try { verifyState.ctrl.abort(); } catch (e) { /* ignore */ } }
+    const ctrl = new AbortController();
+    verifyState.ctrl = ctrl;
+    verifyState.model = model;
+    verifyState.error = null;
+    m.verify = { model: model, content: '', reasoning: '', usage: null, pending: true, error: null, ts: Date.now() };
+    saveChats();
+    renderVerifyModal();
+    const api = buildApiMessages(chat, idx + 1, false, VERIFY_SYSTEM);
+    api.push({ role: 'user', content: VERIFY_PROMPT });
+    const tmp = { content: '', reasoning: '', usage: null, finish: null, model: model, citations: [] };
+    const update = () => {
+      if (!verifyState || verifyState.msgId !== msgId || verifyState.model !== model || ctrl.signal.aborted) return;
+      m.verify.content = tmp.content; m.verify.reasoning = tmp.reasoning; m.verify.usage = tmp.usage;
+      renderVerifyModal();
+    };
+    try {
+      const url = normalizeBase() + '/chat/completions';
+      const payload = { model: model, messages: api, stream: true };
+      if (settings.noUsageModels.indexOf(model) === -1) payload.stream_options = { include_usage: true };
+      if (isReasoningModel(model) && settings.noEffortModels.indexOf(model) === -1) payload.reasoning_effort = 'medium';
+      const mt = parseInt(settings.maxTokens, 10);
+      if (Number.isFinite(mt) && mt > 0) payload.max_tokens = mt;
+      const meta = {};
+      const res = await fetchWithRetry(url, payload, ctrl.signal, model, meta);
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.indexOf('json') !== -1) {
+        const data = await res.json();
+        if (data && data.error) throw new ApiError(0, String((data.error && data.error.message) || JSON.stringify(data.error)));
+        const choice = data && data.choices && data.choices[0];
+        const msg = (choice && (choice.message || choice.delta)) || {};
+        if (typeof msg.reasoning_content === 'string') tmp.reasoning = msg.reasoning_content;
+        else if (typeof msg.reasoning === 'string') tmp.reasoning = msg.reasoning;
+        if (typeof msg.content === 'string') tmp.content = msg.content;
+        else if (Array.isArray(msg.content)) tmp.content = msg.content.map(p => (p && p.text) || '').join('');
+        if (data && data.usage) tmp.usage = makeUsage(data.usage, model);
+        if (!tmp.content && !tmp.reasoning) throw new ApiError(0, '빈 응답을 받았어');
+      } else {
+        await readStream(res, tmp, update);
+        if (!tmp.content && !tmp.reasoning) throw new ApiError(0, '빈 응답을 받았어');
+      }
+      m.verify.content = tmp.content; m.verify.reasoning = tmp.reasoning; m.verify.usage = tmp.usage;
+      m.verify.pending = false; m.verify.error = null; m.verify.ts = Date.now();
+      if (tmp.usage && tmp.usage.cost != null) logUsage(tmp.usage, model);
+      toast('🔍 검산 완료', 1500);
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        /* 닫기·모델 변경으로 취소 */
+      } else if (verifyState && verifyState.msgId === msgId && verifyState.model === model) {
+        m.verify.pending = false;
+        m.verify.error = describeError(err);
+        verifyState.error = m.verify.error;
+      }
+    } finally {
+      if (verifyState && verifyState.ctrl === ctrl) verifyState.ctrl = null;
+    }
+    saveChats();
+    if (verifyState && verifyState.msgId === msgId) renderVerifyModal();
+    if (currentId === chat.id && !streaming) renderAll();
+  }
+
   /* ───────────────────────── 사용량·비용 ───────────────────────── */
   function num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
 
@@ -806,7 +1448,7 @@
   function ensureChat() {
     let c = getCurrentChat();
     if (!c) {
-      c = { id: uid(), title: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+      c = { id: uid(), title: '', subject: settings.subject, createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
       chats.push(c);
       currentId = c.id;
       try { localStorage.setItem(LS_CURRENT, c.id); } catch (e) { /* ignore */ }
@@ -828,9 +1470,24 @@
     return y + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
   }
 
-  function buildApiMessages(chat, endIdx) {
+  function imageLabelOf(m, i) {
+    const arr = m && Array.isArray(m.imageLabels) ? m.imageLabels : null;
+    const v = arr && arr[i];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+    return IMAGE_LABELS[Math.min(i, IMAGE_LABELS.length - 1)] || '';
+  }
+
+  function buildApiMessages(chat, endIdx, useSearch, sysOverride, weakList) {
     const msgs = [];
-    const sys = systemPromptFor(settings.subject, settings.detail);
+    let sys = sysOverride != null ? sysOverride : systemPromptFor(settings.subject, settings.detail);
+    if (sysOverride == null) sys = sys ? (sys + '\n\n' + GENERAL_PROMPT) : GENERAL_PROMPT;
+    const search = sysOverride != null ? (useSearch === true) : (useSearch == null ? webSearchActive() : !!useSearch);
+    if (search) {
+      const sp = searchPromptFor(settings.subject);
+      sys = sys ? (sys + '\n\n' + sp) : sp;
+    }
+    const wk = weaknessPromptFor(weakList || []);
+    if (wk) sys = sys ? (sys + '\n\n' + wk) : wk;
     if (sys) msgs.push({ role: 'system', content: sys });
     const source = chat.messages.slice(0, endIdx == null ? chat.messages.length : endIdx);
     const history = source.filter(m => !m.error && (m.content || (m.images && m.images.length)));
@@ -843,7 +1500,11 @@
         if (m.images && m.images.length) {
           const parts = [];
           if (text) parts.push({ type: 'text', text: text });
-          for (const url of m.images) parts.push({ type: 'image_url', image_url: { url: url } });
+          m.images.forEach((url, i) => {
+            const label = imageLabelOf(m, i);
+            parts.push({ type: 'text', text: '[' + (label || ('사진 ' + (i + 1))) + ' 사진]' });
+            parts.push({ type: 'image_url', image_url: { url: url } });
+          });
           msgs.push({ role: 'user', content: parts });
         } else {
           msgs.push({ role: 'user', content: text });
@@ -855,13 +1516,63 @@
     return msgs;
   }
 
+  /* ───────────────────────── 웹검색 출처 · 렌더링 ───────────────────────── */
+  function safeHttpUrl(u) {
+    const s = String(u || '').trim();
+    return /^https?:\/\/[^\s<>"']+$/i.test(s) ? s : '';
+  }
+  function urlHost(u) {
+    try { return new URL(u).hostname.replace(/^www\./i, ''); } catch (e) { return ''; }
+  }
+  function cleanCitationTitle(t) {
+    return String(t || '').replace(/\s+/g, ' ').trim();
+  }
+  // 어노테이션에서 url_citation을 모아 중복 URL은 하나로 합침 (title이 더 길면 갱신)
+  function collectCitations(target, anns) {
+    if (!target || !Array.isArray(anns)) return;
+    for (const a of anns) {
+      if (!a || typeof a !== 'object') continue;
+      const type = String(a.type || '');
+      if (type && type.indexOf('citation') === -1) continue;
+      const c = (a.url_citation && typeof a.url_citation === 'object') ? a.url_citation : a;
+      const url = safeHttpUrl(c.url || a.url);
+      if (!url) continue;
+      const title = cleanCitationTitle(c.title || a.title || '');
+      if (!Array.isArray(target.citations)) target.citations = [];
+      const hit = target.citations.find(x => x.url === url);
+      if (hit) { if (title.length > (hit.title || '').length) hit.title = title; continue; }
+      if (target.citations.length >= 12) continue;
+      target.citations.push({ url: url, title: title });
+    }
+  }
+  function sourcesHTML(cits) {
+    const list = Array.isArray(cits) ? cits.filter(c => c && safeHttpUrl(c.url)) : [];
+    if (!list.length) return '';
+    const items = list.map((c, i) => {
+      const url = safeHttpUrl(c.url);
+      const host = urlHost(url) || '출처';
+      const title = cleanCitationTitle(c.title);
+      const sub = (title && title !== host && title.toLowerCase() !== host.toLowerCase() && title.indexOf('http') !== 0) ? title : '';
+      return `<a class="src-chip" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${esc(title || url)}">` +
+        `<span class="src-num">${i + 1}</span>` +
+        `<span class="src-body"><b>${esc(host)}</b>${sub ? `<em>${esc(sub)}</em>` : ''}</span>` +
+        `<span class="src-go" aria-hidden="true">↗</span></a>`;
+    }).join('');
+    return `<div class="sources" aria-label="참고 출처"><div class="sources-head">🌐 참고 출처 <span class="src-count">${list.length}</span></div><div class="src-list">${items}</div></div>`;
+  }
+
   /* ───────────────────────── 렌더링 ───────────────────────── */
   function userHTML(m) {
-    const imgs = (m.images || []).map((u, i) => `<img src="${u}" alt="첨부 사진 ${i + 1}">`).join('');
-    const badge = m.mode && MODE_LABEL[m.mode] ? `<span class="mode-badge">${esc(MODE_LABEL[m.mode])}</span>` : '';
+    const imgs = (m.images || []).map((u, i) => {
+      const lb = imageLabelOf(m, i);
+      return `<span class="bubble-img"><img src="${u}" alt="첨부 사진 ${i + 1}">${lb ? `<em class="img-label">${esc(lb)}</em>` : ''}</span>`;
+    }).join('');
+    const badges = [];
+    if (m.mode && MODE_LABEL[m.mode]) badges.push(`<span class="mode-badge">${esc(MODE_LABEL[m.mode])}</span>`);
+    if (m.weakUsed) badges.push(`<span class="mode-badge weak-badge" title="지난번에 “여기 헷갈려”로 저장한 함정을 이 질문에 반영했어">⚠️ 지난번 함정 ${Number(m.weakUsed)}개 반영</span>`);
     return `<div class="msg user" data-id="${esc(m.id)}"><div class="bubble">` +
       (imgs ? `<div class="bubble-images">${imgs}</div>` : '') +
-      badge +
+      badges.join('') +
       `<div class="bubble-text">${esc(m.content || '')}</div></div></div>`;
   }
 
@@ -877,6 +1588,13 @@
     return `<span class="stats" title="total ${fmtInt(u.total)} tokens">${parts.join(' · ')}</span>${cost}`;
   }
 
+  function verifyHTML(m) {
+    const v = m.verify;
+    if (!v || !v.content) return '';
+    const cost = (v.usage && v.usage.cost != null) ? ' · ≈ ' + fmtUsd(v.usage.cost) : '';
+    return `<div class="verify-box"><div class="verify-head">🔍 다른 모델 검산 <span class="verify-model">${esc(v.model || '')}${cost}</span></div><div class="md">${renderMarkdown(v.content)}</div></div>`;
+  }
+
   function assistantHTML(m, isStreaming, isLatest) {
     let body = '';
     if (m.reasoning) {
@@ -888,6 +1606,13 @@
     } else if (isStreaming) {
       body += `<div class="typing"><i></i><i></i><i></i><span>${m.reasoning ? '생각 중…' : '답변 준비 중…'}</span></div>`;
     }
+    if (m.webSearchNote) {
+      body += `<div class="msg-note ws-note">${esc(m.webSearchNote)}</div>`;
+    }
+    if (m.citations && m.citations.length) {
+      body += sourcesHTML(m.citations);
+    }
+    if (!isStreaming && m.verify) body += verifyHTML(m);
     if (m.aborted) {
       body += `<div class="msg-note">중단됨${m.content ? ' · 여기까지 받은 내용은 저장돼 있어' : ''}</div>`;
     }
@@ -913,21 +1638,23 @@
       actions += `<button class="foot-btn copy-btn" data-copy="${esc(m.id)}">복사</button>`;
       foot = `<div class="msg-foot">${statsHTML(m)}<span class="foot-actions">${actions}</span></div>`;
     }
-    const tag = `<span class="model-tag">${esc(m.model || '')}${m.effort && m.effort !== 'none' ? ' · ' + esc(m.effort) : ''}</span>`;
+    const tagText = (m.model || '') + (m.effort && m.effort !== 'none' ? ' · ' + m.effort : '') + (m.webSearch ? ' · 🌐 웹검색' : '');
+    const tag = `<span class="model-tag">${esc(tagText)}</span>`;
     return `<div class="msg assistant" data-id="${esc(m.id)}">${tag}<div class="bubble">${body}${foot}</div></div>`;
   }
 
   function updateHeader() {
     const chat = getCurrentChat();
     chatTitleEl.textContent = (chat && chat.title) ? chat.title : 'CPA 풀이';
-    let meta = settings.model;
+    let meta = '비용 보기';
     let hasCost = false;
     if (chat) {
       const c = chatCost(chat);
-      if (c != null && c > 0) { meta += ' · 이 대화 ≈ ' + fmtUsd(c); hasCost = true; }
+      if (c != null && c > 0) { meta = '이 대화 ≈ ' + fmtUsd(c); hasCost = true; }
     }
     const today = todaySpend();
-    if (!hasCost && today > 0) meta += ' · 오늘 ≈ ' + fmtUsd(today);
+    if (today > 0 && hasCost) meta += ' · 오늘 ≈ ' + fmtUsd(today);
+    else if (!hasCost && today > 0) meta = '오늘 ≈ ' + fmtUsd(today);
     chatMetaEl.textContent = meta;
   }
 
@@ -953,8 +1680,17 @@
           fu.className = 'followups';
           fu.innerHTML = FOLLOWUPS.map(f => `<button class="fu-chip" type="button" data-followup="${esc(f.text)}">${esc(f.label)}</button>`).join('');
           node.appendChild(fu);
+          const rf = document.createElement('div');
+          rf.className = 'followups reframe-row';
+          rf.innerHTML = '<span class="reframe-lead">안 와닿아?</span>' + REFRAME_CHIPS.map(c => `<button class="fu-chip reframe-chip" type="button" data-followup="${esc(c.text)}">${esc(c.label)}</button>`).join('');
+          node.appendChild(rf);
+          const vr = document.createElement('div');
+          vr.className = 'followups verify-row';
+          vr.innerHTML = `<button class="fu-chip verify-chip" type="button" data-verify="${esc(last.id)}">🔍 검산</button><span class="verify-hint">${esc(verifyHintFor(last))}</span>`;
+          node.appendChild(vr);
         }
       }
+      decorateSteps(messagesEl);
       fitDisplayMath(messagesEl);
     }
     renderChips();
@@ -983,7 +1719,7 @@
         const tmp = document.createElement('div');
         tmp.innerHTML = assistantHTML(asst, !final);
         const fresh = tmp.firstElementChild;
-        if (fresh) { node.replaceWith(fresh); fitDisplayMath(fresh); scrollBottom(false); }
+        if (fresh) { node.replaceWith(fresh); if (final) decorateSteps(fresh); fitDisplayMath(fresh); scrollBottom(false); }
       }
     }
     const now = Date.now();
@@ -1019,8 +1755,10 @@
     }
     attachRow.hidden = false;
     attachRow.innerHTML = pendingImages.map((it, i) =>
-      `<div class="attach-item" data-mode="${it.mode}"><img src="${it.url}" alt="첨부 ${i + 1}" data-crop="${i}" title="눌러서 문제 부분만 자르기">` +
-      `<button class="att-crop" type="button" data-crop="${i}" aria-label="자르기" title="자르기"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 2v16h16M2 6h16v16"/></svg></button>` +
+      `<div class="attach-item" data-mode="${it.mode}" data-label-idx="${i}">` +
+      `<img src="${it.url}" alt="${esc(it.label || ('첨부 ' + (i + 1)))} 사진" data-crop="${i}" title="눌러서 문제 부분만 자르기">` +
+      `<button class="att-label" type="button" data-label="${i}" title="탭하면 라벨 바뀜 (문제→내 풀이→해답→참고)">${esc(it.label || IMAGE_LABELS[Math.min(i, IMAGE_LABELS.length - 1)])}</button>` +
+      `<button class="att-rot" type="button" data-rot="${i}" aria-label="이 사진 90도 회전" title="90° 회전">⟳</button>` +
       `<button class="att-rm" type="button" data-rm="${i}" aria-label="사진 빼기">✕</button></div>`
     ).join('');
     if (enhanceBar) {
@@ -1034,6 +1772,26 @@
       });
       enhanceRot.title = '마지막 사진 90° 회전';
     }
+  }
+  function nextImageLabel() {
+    const used = pendingImages.map(it => it.label);
+    for (const lb of IMAGE_LABELS) if (used.indexOf(lb) === -1) return lb;
+    return IMAGE_LABELS[IMAGE_LABELS.length - 1];
+  }
+  // 사진별(또는 전체 중 지정한 한 장만) 90° 회전
+  async function rotatePendingAt(idx) {
+    if (rotateBusy || !pendingImages[idx]) return;
+    rotateBusy = true;
+    try {
+      const entry = pendingImages[idx];
+      const r = await rotateDataUrl(entry.url, 90);
+      entry.url = r.dataUrl; entry.width = r.width; entry.height = r.height;
+      entry.rot = (entry.rot + 90) % 360;
+      renderAttachments();
+      toast((entry.label ? entry.label + ' 사진 ' : '') + '90° 회전했어', 1200);
+    } catch (e) {
+      toast('회전에 실패했어', 1600);
+    } finally { rotateBusy = false; }
   }
 
   function loadImage(url) {
@@ -1053,15 +1811,16 @@
     });
   }
 
-  /* ───────────────────────── 사진 자동 선명화 (v1.2.1) ─────────────────────────
+  /* ───────────────────────── 사진 자동 선명화 (v1.2.1 → v1.2.4 강화) ─────────────────────────
    * 순수 JS Canvas 픽셀 연산만 사용 (외부 라이브러리 0개)
    *  1) 오토 레벨: 채널별 하위 1% ~ 상위 99% 를 0~255 로 펼쳐 어두운 조명·노란 형광등·그림자 보정
-   *  2) 언샤프 마스크: 휘도 3×3 가우시안 블러 기반 샤프닝 (임계값으로 노이즈 과증폭 방지)
-   *  3) 흑백 스캔(scan): 오츠(Otsu) 임계 + 부드러운 이진화로 종이 흰색·글씨 진한 검정
-   *  4) 해상도: 긴 변 최대 1800px 유지, JPEG 0.9
+   *  2) 국소 대비(CLAHE 스타일 clarity): 큰 반지름 박스 블러 국소 평균과의 차이를 완만하게 보강 → 연한 글씨·표 경계선이 살아남
+   *  3) 언샤프 마스크: 휘도 3×3 가우시안 블러 기반 샤프닝 (임계값으로 노이즈 과증폭 방지) — v1.2.4에서 강도 상향
+   *  4) 흑백 스캔(scan): 오츠(Otsu) 임계 + 부드러운 이진화, 그림·도표 보존(graphic): 색·회색조 유지 + 완만한 대비/샤프닝
+   *  5) 해상도: 긴 변 최대 2048px 유지, JPEG 0.92
    */
   function normalizeEnhanceMode(m) {
-    return (m === 'scan' || m === 'off') ? m : 'auto';
+    return (m === 'scan' || m === 'graphic' || m === 'off') ? m : 'auto';
   }
   function clampByte(v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
 
@@ -1102,6 +1861,50 @@
       for (let i = 0; i < data.length; i += 4) {
         data[i] = lr[data[i]]; data[i + 1] = lg[data[i + 1]]; data[i + 2] = lb[data[i + 2]];
       }
+    }
+  }
+
+  // 2-0) 국소 대비(clarity) — 큰 반지름 박스 평균과의 차이를 완만하게 보강해 연한 글씨·도표 경계선을 살린다
+  function fillLuma(data, lum) {
+    for (let p = 0, i = 0, n = data.length >> 2; p < n; p++, i += 4) {
+      lum[p] = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29 + 128) >> 8;
+    }
+  }
+  function localMeanLuma(lum, w, h, radius) {
+    const n = w * h;
+    const tmp = new Float32Array(n), out = new Float32Array(n);
+    const win = radius * 2 + 1;
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      let acc = 0;
+      for (let x = -radius; x <= radius; x++) acc += lum[row + Math.max(0, Math.min(w - 1, x))];
+      for (let x = 0; x < w; x++) {
+        tmp[row + x] = acc / win;
+        acc += lum[row + Math.min(w - 1, x + radius + 1)] - lum[row + Math.max(0, x - radius)];
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let acc = 0;
+      for (let y = -radius; y <= radius; y++) acc += tmp[Math.max(0, Math.min(h - 1, y)) * w + x];
+      for (let y = 0; y < h; y++) {
+        out[y * w + x] = acc / win;
+        acc += tmp[Math.min(h - 1, y + radius + 1) * w + x] - tmp[Math.max(0, y - radius) * w + x];
+      }
+    }
+    return out;
+  }
+  function applyLocalContrastLuma(data, w, h, amount, lum) {
+    const n = w * h;
+    if (n < 400 || !(amount > 0)) return;
+    const radius = Math.max(4, Math.round(Math.min(w, h) / 48));
+    const mean = localMeanLuma(lum, w, h, radius);
+    const cap = 40;
+    for (let p = 0, i = 0; p < n; p++, i += 4) {
+      let d = (lum[p] - mean[p]) * amount;
+      if (d > cap) d = cap; else if (d < -cap) d = -cap;
+      if (d > -0.5 && d < 0.5) continue;
+      const dd = Math.round(d);
+      data[i] = clampByte(data[i] + dd); data[i + 1] = clampByte(data[i + 1] + dd); data[i + 2] = clampByte(data[i + 2] + dd);
     }
   }
 
@@ -1293,23 +2096,34 @@
     const data = imageData.data, w = imageData.width, h = imageData.height;
     const m = normalizeEnhanceMode(mode);
     if (m === 'off') return imageData;
+    const lum = new Uint8Array(w * h);
     if (m === 'scan') {
       flattenIlluminationGray(data, w, h); // 그림자·그라디언트 평탄화
       boxBlurGray(data, w, h);            // 노이즈 억제
-      const lumScan = new Uint8Array(w * h);
-      applyAutoLevels(data, lumScan);
-      applyUnsharpMaskLuma(data, w, h, 0.55, 3, lumScan);
+      applyAutoLevels(data, lum);
+      applyLocalContrastLuma(data, w, h, 0.2, lum);
+      fillLuma(data, lum);
+      applyUnsharpMaskLuma(data, w, h, 0.75, 2, lum);
       applyScanLook(data);
       despeckleScan(data, w, h);
       return imageData;
     }
-    const lum = new Uint8Array(w * h);
     applyAutoLevels(data, lum);
-    applyUnsharpMaskLuma(data, w, h, 0.7, 3, lum);
+    if (m === 'graphic') {
+      // 그림·도표 보존: 색·회색조 원본 유지, 국소 대비·샤프닝은 완만하게
+      applyLocalContrastLuma(data, w, h, 0.22, lum);
+      fillLuma(data, lum);
+      applyUnsharpMaskLuma(data, w, h, 0.45, 4, lum);
+      return imageData;
+    }
+    // 자동 선명 (v1.2.4): 국소 대비 + 강한 언샤프 — 작은 글씨·회계 표 경계선 보존
+    applyLocalContrastLuma(data, w, h, 0.34, lum);
+    fillLuma(data, lum);
+    applyUnsharpMaskLuma(data, w, h, 0.95, 2, lum);
     return imageData;
   }
 
-  // 문서 사진 자동 선명화: 긴 변 1800px 로 맞춰 캔버스에 그린 뒤 모드별 보정 → JPEG 0.9 dataURL
+  // 문서 사진 자동 선명화: 긴 변 2048px 로 맞춰 캔버스에 그린 뒤 모드별 보정 → JPEG 0.92 dataURL
   async function enhanceDocumentImage(source, mode) {
     const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     let img = source;
@@ -1468,6 +2282,7 @@
       try {
         const base = await fileToBaseDataURL(f);
         const entry = await createPendingEntry(base.dataUrl, base.width, base.height, normalizeEnhanceMode(settings.enhance), base.canvas);
+        entry.label = nextImageLabel();
         pendingImages.push(entry);
       } catch (e) {
         toast(e.message || '사진을 넣지 못했어');
@@ -1682,7 +2497,7 @@
     return b;
   }
 
-  async function fetchWithRetry(url, payload, signal, model) {
+  async function fetchWithRetry(url, payload, signal, model, meta) {
     const p = Object.assign({}, payload);
     for (let attempt = 0; attempt < 5; attempt++) {
       let res;
@@ -1732,6 +2547,12 @@
           p.max_completion_tokens = p.max_tokens;
           delete p.max_tokens;
           changed = true;
+        } else if (p.web_search_options && (lower.indexOf('web_search') !== -1 || lower.indexOf('search_context') !== -1 || /unsupported|unknown|not supported|extra field/i.test(lower))) {
+          delete p.web_search_options;
+          if (meta) meta.searchDropped = true;
+          if (settings.noSearchModels.indexOf(model) === -1) { settings.noSearchModels.push(model); saveSettings(); }
+          toast('이 모델(' + model + ')은 웹 검색을 거부해서 빼고 다시 보냈어', 2200);
+          changed = true;
         }
       }
       if (changed) continue;
@@ -1779,6 +2600,9 @@
       else if (Array.isArray(d.content)) {
         for (const part of d.content) if (part && typeof part.text === 'string') asst.content += part.text;
       }
+      if (d.annotations) collectCitations(asst, d.annotations);
+      if (choice.message && choice.message.annotations) collectCitations(asst, choice.message.annotations);
+      if (j.annotations) collectCitations(asst, j.annotations);
       if (choice.finish_reason) asst.finish = choice.finish_reason;
     };
 
@@ -1819,9 +2643,15 @@
     if (wantEffort) payload.reasoning_effort = asst.effort;
     const mt = parseInt(settings.maxTokens, 10);
     if (Number.isFinite(mt) && mt > 0) payload.max_tokens = mt;
+    if (asst.webSearch) payload.web_search_options = {};   // APIMaster 네이티브 웹검색 (v1.2.4)
 
+    const meta = {};
     try {
-      const res = await fetchWithRetry(url, payload, ctrl.signal, model);
+      const res = await fetchWithRetry(url, payload, ctrl.signal, model, meta);
+      if (meta.searchDropped) {
+        asst.webSearch = false;
+        asst.webSearchNote = '이 모델(' + model + ')은 웹 검색을 지원하지 않아 검색 없이 답했어. 다른 모델을 고르면 최신 개정 검색을 쓸 수 있어.';
+      }
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (ct.indexOf('json') !== -1) {
         // 비스트리밍 폴백
@@ -1833,6 +2663,8 @@
         else if (typeof msg.reasoning === 'string') asst.reasoning = msg.reasoning;
         if (typeof msg.content === 'string') asst.content = msg.content;
         else if (Array.isArray(msg.content)) asst.content = msg.content.map(p => (p && p.text) || '').join('');
+        if (msg.annotations) collectCitations(asst, msg.annotations);
+        if (data && data.annotations) collectCitations(asst, data.annotations);
         if (choice && choice.finish_reason) asst.finish = choice.finish_reason;
         if (data && data.usage) asst.usage = makeUsage(data.usage, model);
         if (!asst.content && !asst.reasoning) throw new ApiError(0, '빈 응답을 받았어');
@@ -1867,6 +2699,7 @@
     const asst = {
       id: uid(), role: 'assistant', content: '', reasoning: '',
       model: settings.model, effort: settings.effort, subject: settings.subject,
+      webSearch: webSearchActive(settings.model), citations: [],
       ts: Date.now(), usage: null, error: null,
     };
     chat.messages.push(asst);
@@ -1876,24 +2709,37 @@
     runStream(chat, asst, apiMessages);
   }
 
+  // 질문과 관련 있는 약점(자주 헷갈리는 함정)을 골라 사용자 메시지에 표시하고 프롬프트에 넘긴다
+  function pickWeaknesses(subject, text) {
+    try { return relevantWeaknesses(subject, text); } catch (e) { return []; }
+  }
+
   function sendCurrent() {
     if (streaming) return;
     const text = inputEl.value.trim();
     const images = pendingImages.map(it => it.url);
+    const labels = pendingImages.map(it => it.label || '');
     if (!text && !images.length) return;
     if (!settings.apiKey || !settings.apiKey.trim()) {
       toast('설정에서 API 키를 먼저 넣어줘');
       openSettings();
       return;
     }
+    // 자동 과목 분류 → 과목별 추천 모델·추론 자동 적용 (v1.2.4)
+    const det = applyAutoSubject(text);
+    const subj = det || settings.subject;
     const chat = ensureChat();
-    const userMsg = { id: uid(), role: 'user', content: text, images: images, ts: Date.now() };
+    const weak = pickWeaknesses(subj, text);
+    const userMsg = { id: uid(), role: 'user', content: text, images: images, ts: Date.now(), subject: subj };
+    if (images.length) userMsg.imageLabels = labels;
     if (settings.mode) userMsg.mode = settings.mode;
+    if (weak.length) userMsg.weakUsed = weak.length;
     chat.messages.push(userMsg);
+    chat.subject = subj;
     if (!chat.title) chat.title = makeTitle(text, images.length);
     chat.updatedAt = Date.now();
 
-    const apiMessages = buildApiMessages(chat);
+    const apiMessages = buildApiMessages(chat, null, webSearchActive(settings.model), undefined, weak);
 
     inputEl.value = '';
     autoGrow();
@@ -1909,12 +2755,17 @@
     text = String(text || '').trim();
     if (!text) return;
     if (!settings.apiKey || !settings.apiKey.trim()) { toast('설정에서 API 키를 먼저 넣어줘'); openSettings(); return; }
+    const det = applyAutoSubject(text);
+    const subj = det || settings.subject;
     const chat = ensureChat();
-    const userMsg = { id: uid(), role: 'user', content: text, images: [], ts: Date.now() };
+    const weak = pickWeaknesses(subj, text);
+    const userMsg = { id: uid(), role: 'user', content: text, images: [], ts: Date.now(), subject: subj };
+    if (weak.length) userMsg.weakUsed = weak.length;
     chat.messages.push(userMsg);
+    chat.subject = subj;
     if (!chat.title) chat.title = makeTitle(text, 0);
     chat.updatedAt = Date.now();
-    const apiMessages = buildApiMessages(chat);
+    const apiMessages = buildApiMessages(chat, null, webSearchActive(settings.model), undefined, weak);
     startAssistant(chat, apiMessages);
   }
 
@@ -1930,11 +2781,14 @@
     if (!lastUser || lastUser.role !== 'user') { toast('다시 보낼 질문을 찾지 못했어'); return; }
     const model = failed.model || settings.model;
     const effort = failed.effort || settings.effort;
+    const prevUserMsg = chat.messages[idx - 1];
     chat.messages.splice(idx, 1);
-    const apiMessages = buildApiMessages(chat);
+    const weak = pickWeaknesses(prevUserMsg.subject || settings.subject, prevUserMsg.content || '');
+    const apiMessages = buildApiMessages(chat, null, webSearchActive(model), undefined, weak);
     const asst = {
       id: uid(), role: 'assistant', content: '', reasoning: '',
-      model: model, effort: effort, subject: settings.subject,
+      model: model, effort: effort, subject: prevUserMsg.subject || settings.subject,
+      webSearch: webSearchActive(model), citations: [],
       ts: Date.now(), usage: null, error: null,
     };
     chat.messages.push(asst);
@@ -1958,10 +2812,12 @@
     const prevUser = chat.messages[idx - 1];
     if (!prevUser || prevUser.role !== 'user') { toast('다시 풀 문제를 찾지 못했어'); return; }
     chat.messages.splice(idx); // 이 답변과 그 뒤 메시지는 새 답변으로 대체
-    const apiMessages = buildApiMessages(chat);
+    const weak = pickWeaknesses(prevUser.subject || settings.subject, prevUser.content || '');
+    const apiMessages = buildApiMessages(chat, null, webSearchActive(settings.model), undefined, weak);
     const asst = {
       id: uid(), role: 'assistant', content: '', reasoning: '',
-      model: settings.model, effort: settings.effort, subject: settings.subject,
+      model: settings.model, effort: settings.effort, subject: prevUser.subject || settings.subject,
+      webSearch: webSearchActive(settings.model), citations: [],
       ts: Date.now(), usage: null, error: null, regenOf: msgId,
     };
     chat.messages.push(asst);
@@ -2182,7 +3038,7 @@
   function filteredBookmarks() {
     let list = bookmarks.slice();
     if (bmDueOnly) list = list.filter(bmDue);
-    if (bmFilter !== 'all') list = list.filter(b => (b.subject || 'free') === bmFilter);
+    if (bmFilter !== 'all') list = list.filter(b => kindOfSubject(b.subject || 'free') === bmFilter);
     if (bmTagFilter !== 'all') list = list.filter(b => (b.tags || []).indexOf(bmTagFilter) !== -1);
     const q = drawerQuery.trim().toLowerCase();
     if (q) {
@@ -2253,24 +3109,64 @@
   }
 
   /* ───────────────────────── 대화 목록 / 전환 ───────────────────────── */
-  function renderChatList() {
+  function chatSubjectOf(c) {
+    if (c && SUBJECT_LABEL[c.subject]) return c.subject;
+    // 과목 저장 전의 예전 대화도 유실 없이 분류: 마지막 답변 → 질문 순으로 유지
+    const msgs = (c && c.messages) || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const s = msgs[i] && msgs[i].subject;
+      if (s && SUBJECT_LABEL[s]) return s;
+    }
+    return 'calc';
+  }
+  function chatQuestionOf(c) {
+    const msgs = (c && c.messages) || [];
+    const u = msgs.find(m => m && m.role === 'user');
+    if (!u) return '';
+    const t = cleanPreview(u.content || '', 50);
+    if (t) return t;
+    return (u.images && u.images.length) ? '사진 문제 ' + u.images.length + '장' : '';
+  }
+  function filteredChats() {
     const q = drawerQuery.trim().toLowerCase();
-    let sorted = chats.filter(c => c.messages.length).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    let list = chats.filter(c => c.messages.length);
+    if (chatFilter !== 'all') list = list.filter(c => chatSubjectOf(c) === chatFilter);
     if (q) {
-      sorted = sorted.filter(c => {
+      list = list.filter(c => {
         if (String(c.title || '').toLowerCase().indexOf(q) !== -1) return true;
+        if (chatSubjectOf(c).toLowerCase().indexOf(q) !== -1 || (SUBJECT_LABEL[chatSubjectOf(c)] || '').toLowerCase().indexOf(q) !== -1) return true;
         return c.messages.some(m => String(m.content || '').toLowerCase().indexOf(q) !== -1);
       });
     }
+    return list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+  function renderChatFilters() {
+    if (!chatFiltersEl) return;
+    const all = chats.filter(c => c.messages.length);
+    const counts = {};
+    all.forEach(c => { const s = chatSubjectOf(c); counts[s] = (counts[s] || 0) + 1; });
+    const tabs = ['all'].concat(SUBJECT_IDS).concat(counts.calc ? ['calc'] : []);
+    if (chatFilter !== 'all' && tabs.indexOf(chatFilter) === -1) chatFilter = 'all';
+    chatFiltersEl.innerHTML = tabs.map(id => {
+      const n = id === 'all' ? all.length : (counts[id] || 0);
+      const label = id === 'all' ? '전체' : (SUBJECT_LABEL[id] || id);
+      return `<button class="cf-chip${chatFilter === id ? ' active' : ''}" type="button" role="tab" aria-selected="${chatFilter === id ? 'true' : 'false'}" data-chatfilter="${esc(id)}">${esc(label)}${n ? `<span>${n}</span>` : ''}</button>`;
+    }).join('');
+  }
+  function renderChatList() {
+    renderChatFilters();
+    const sorted = filteredChats();
     if (!sorted.length) {
-      chatListEl.innerHTML = '<p class="hint" style="text-align:center;padding:18px 0">' + (chats.length ? '검색 결과가 없어' : '저장된 대화가 없어') + '</p>';
+      chatListEl.innerHTML = '<p class="hint" style="text-align:center;padding:18px 0">' + (chats.length ? '조건에 맞는 대화가 없어' : '저장된 대화가 없어') + '</p>';
       return;
     }
     chatListEl.innerHTML = sorted.map(c => {
+      const subj = chatSubjectOf(c);
       const sub = timeLabel(c.updatedAt) + ' · ' + c.messages.length + '개' + (c.messages.some(m => m.images && m.images.length) ? ' · 📷' : '');
+      const q = chatQuestionOf(c);
       const active = c.id === currentId ? ' active' : '';
-      return `<div class="chat-item${active}">
-        <button class="ci-main" data-open="${esc(c.id)}"><span class="ci-title">${esc(c.title || '새 대화')}</span><span class="ci-sub">${esc(sub)}</span></button>
+      return `<div class="chat-item${active}" data-chatsubject="${esc(subj)}">
+        <button class="ci-main" data-open="${esc(c.id)}"><span class="ci-top"><span class="ci-badge subj-${esc(subj)}">${esc(SUBJECT_LABEL[subj] || subj)}</span><span class="ci-date">${esc(sub)}</span></span><span class="ci-title">${esc(c.title || '새 대화')}</span>${q ? `<span class="ci-q">Q. ${esc(q)}</span>` : ''}</button>
         <button class="ci-del" data-del="${esc(c.id)}" aria-label="삭제"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1.12 12h9.76L18 7M10 11v5M14 11v5"/></svg></button>
       </div>`;
     }).join('');
@@ -2316,10 +3212,13 @@
     setMaxTokens.value = settings.maxTokens || '';
     setEffortAll.checked = !!settings.effortAll;
     setAutoModel.checked = settings.autoModel !== false;
+    if (setAutoSubject) setAutoSubject.checked = settings.subjectAuto !== false;
     testResultEl.textContent = '';
     testResultEl.className = 'test-result';
     renderCustomModels();
     renderDisplaySettings();
+    renderEffortUI();
+    renderSearchUI();
     renderCostUI();
     settingsModal.hidden = false;
   }
@@ -2583,33 +3482,6 @@
     toast('촬영했어 · 문제 부분만 잘라줘', 1700);
   }
 
-  /* ───────────────────────── 공식·기준서 (오프라인) ───────────────────────── */
-  let cheatTab = null;
-  function renderCheat() {
-    const data = (window.CPA_DATA && window.CPA_DATA.cheatsheet) || [];
-    if (!data.length) {
-      el('cheatTabs').innerHTML = '';
-      el('cheatBody').innerHTML = '<p class="hint">공식 데이터를 불러오지 못했어</p>';
-      return;
-    }
-    if (!cheatTab || !data.some(d => d.id === cheatTab)) cheatTab = data[0].id;
-    el('cheatTabs').innerHTML = data.map(d =>
-      `<button class="cheat-tab${d.id === cheatTab ? ' active' : ''}" type="button" role="tab" aria-selected="${d.id === cheatTab ? 'true' : 'false'}" data-cheattab="${d.id}">${esc(d.label)}</button>`
-    ).join('');
-    const cur = data.find(d => d.id === cheatTab);
-    el('cheatBody').innerHTML = cur.groups.map(g =>
-      `<div class="cheat-group"><div class="cheat-group-title">${esc(g.title)}</div>` +
-        g.items.map(it =>
-          `<div class="cheat-item"><b>${esc(it.t)}</b><div class="cheat-f">${esc(it.f)}</div>${it.d ? `<p>${esc(it.d)}</p>` : ''}</div>`
-        ).join('') +
-      `</div>`
-    ).join('') +
-    `<p class="cheat-foot">오프라인 빠른 참고용 요약 (${esc((window.CPA_DATA && window.CPA_DATA.updated) || '')} 기준) · 토큰 0<br>최신 기준서 원문은 기획재정부·한국회계기준원·한국공인회계사회에서 꼭 확인해줘.</p>`;
-    el('cheatBody').scrollTop = 0;
-  }
-  function openCheat() { cheatModal.hidden = false; renderCheat(); }
-  function closeCheat() { cheatModal.hidden = true; }
-
   /* ───────────────────────── 플래시카드 ───────────────────────── */
   function flashList() {
     const list = filteredBookmarks();
@@ -2699,17 +3571,19 @@
     const ctrl = new AbortController();
     cmp.ctrl = ctrl;
     cmp.modelB = modelB;
-    aMsg.compare = { model: modelB, content: '', reasoning: '', usage: null, effort: settings.effort, pending: true, error: null, ts: Date.now() };
+    const bSearch = webSearchActive(modelB);
+    aMsg.compare = { model: modelB, content: '', reasoning: '', usage: null, effort: settings.effort, pending: true, error: null, ts: Date.now(), webSearch: bSearch, citations: [] };
     saveChats();
     renderComparePick(aMsg);
     renderCompareCols(aMsg);
-    const api = buildApiMessages(chat, idx);
-    const tmp = { content: '', reasoning: '', usage: null, finish: null, model: modelB };
+    const api = buildApiMessages(chat, idx, bSearch);
+    const tmp = { content: '', reasoning: '', usage: null, finish: null, model: modelB, citations: [] };
     const update = () => {
       if (!cmp || cmp.msgId !== msgId || cmp.modelB !== modelB || ctrl.signal.aborted) return;
       aMsg.compare.content = tmp.content;
       aMsg.compare.reasoning = tmp.reasoning;
       aMsg.compare.usage = tmp.usage;
+      aMsg.compare.citations = tmp.citations || [];
       renderCompareCols(aMsg);
     };
     try {
@@ -2722,7 +3596,10 @@
       if (wantEffort) payload.reasoning_effort = settings.effort;
       const mt = parseInt(settings.maxTokens, 10);
       if (Number.isFinite(mt) && mt > 0) payload.max_tokens = mt;
-      const res = await fetchWithRetry(url, payload, ctrl.signal, modelB);
+      if (bSearch) payload.web_search_options = {};
+      const meta = {};
+      const res = await fetchWithRetry(url, payload, ctrl.signal, modelB, meta);
+      if (meta.searchDropped) { aMsg.compare.webSearch = false; tmp.webSearch = false; }
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (ct.indexOf('json') !== -1) {
         const data = await res.json();
@@ -2733,6 +3610,7 @@
         else if (typeof msg.reasoning === 'string') tmp.reasoning = msg.reasoning;
         if (typeof msg.content === 'string') tmp.content = msg.content;
         else if (Array.isArray(msg.content)) tmp.content = msg.content.map(p => (p && p.text) || '').join('');
+        if (msg.annotations) collectCitations(tmp, msg.annotations);
         if (data && data.usage) tmp.usage = makeUsage(data.usage, modelB);
         if (!tmp.content && !tmp.reasoning) throw new ApiError(0, '빈 응답을 받았어');
       } else {
@@ -2742,6 +3620,7 @@
       aMsg.compare.content = tmp.content;
       aMsg.compare.reasoning = tmp.reasoning;
       aMsg.compare.usage = tmp.usage;
+      aMsg.compare.citations = tmp.citations || [];
       aMsg.compare.pending = false;
       aMsg.compare.error = null;
       aMsg.compare.ts = Date.now();
@@ -2777,6 +3656,7 @@
     else if (c.error && !c.content) bBody = '<div class="msg-error">' + esc(c.error) + '</div>';
     else bBody = (c.reasoning ? `<details class="think"><summary>생각 과정</summary><pre>${esc(c.reasoning)}</pre></details>` : '') +
       `<div class="md">${renderMarkdown(c.content || '')}</div>` +
+      (c.citations && c.citations.length ? sourcesHTML(c.citations) : '') +
       (c.error ? `<div class="msg-error">${esc(c.error)}</div>` : '');
     let bFoot = '';
     if (c && (c.content || c.usage)) {
@@ -2789,6 +3669,7 @@
       `<div class="cmp-col${side === 'a' ? ' active' : ''}" data-side="a">` +
         `<div class="cmp-head"><b>A · ${esc(aModel)}${m.effort && m.effort !== 'none' ? ' · ' + esc(m.effort) : ''}</b><button class="foot-btn" type="button" data-cmpcopy="a">복사</button></div>` +
         `<div class="cmp-body md">${renderMarkdown(m.content || '')}</div>` +
+        (m.citations && m.citations.length ? sourcesHTML(m.citations) : '') +
         `<div class="cmp-foot">${statsHTML(m)}</div>` +
       `</div>` +
       `<div class="cmp-col${side === 'b' ? ' active' : ''}" data-side="b">` +
@@ -2909,6 +3790,8 @@
       chats: chats,
       bookmarks: bookmarks,
       usage: usageLog,
+      weakness: weaknesses,
+      summary: summaries,
     };
   }
   function doBackup() {
@@ -2941,6 +3824,19 @@
         if (!bookmarks.some(x => x.id === b.id)) { bookmarks.push(normalizeBookmark(b)); addedB++; }
       }
       bookmarks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      // v1.2.4: 약점·요약집도 합치기 복원
+      if (Array.isArray(d.weakness)) {
+        for (const w of d.weakness) {
+          if (w && w.id && w.text && !weaknesses.some(x => x.id === w.id)) weaknesses.push(w);
+        }
+        saveWeakness();
+      }
+      if (Array.isArray(d.summary)) {
+        for (const s of d.summary) {
+          if (s && s.id && (s.md || s.text) && !summaries.some(x => x.id === s.id)) summaries.push(s);
+        }
+        saveSummary();
+      }
       if (d.usage && d.usage.days && typeof d.usage.days === 'object') {
         for (const k of Object.keys(d.usage.days)) {
           const inc = d.usage.days[k];
@@ -2955,7 +3851,7 @@
       if (d.settings && typeof d.settings === 'object') {
         const keepKey = settings.apiKey;
         const inS = d.settings;
-        ['model', 'effort', 'subject', 'customModels', 'maxTokens', 'effortAll', 'autoModel', 'noEffortModels', 'noUsageModels', 'theme', 'fontSize', 'mode', 'baseUrl', 'enhance', 'detail'].forEach(k => {
+        ['model', 'effort', 'subject', 'subjectAuto', 'webSearch', 'customModels', 'maxTokens', 'effortAll', 'autoModel', 'noEffortModels', 'noUsageModels', 'noSearchModels', 'theme', 'fontSize', 'mode', 'baseUrl', 'enhance', 'detail'].forEach(k => {
           if (inS[k] !== undefined) settings[k] = inS[k];
         });
         if (inS.apiKey && !keepKey) settings.apiKey = inS.apiKey;
@@ -2963,6 +3859,10 @@
         if (!Array.isArray(settings.customModels)) settings.customModels = [];
         if (!Array.isArray(settings.noEffortModels)) settings.noEffortModels = [];
         if (!Array.isArray(settings.noUsageModels)) settings.noUsageModels = [];
+        if (!Array.isArray(settings.noSearchModels)) settings.noSearchModels = [];
+        if (typeof settings.webSearch !== 'boolean') settings.webSearch = true;
+        if (typeof settings.subjectAuto !== 'boolean') settings.subjectAuto = true;
+        if (!SUBJECT_LABEL[settings.subject]) settings.subject = 'inter';
         if (settings.theme !== 'dark' && settings.theme !== 'system') settings.theme = 'light';
         if (['small', 'normal', 'large'].indexOf(settings.fontSize) === -1) settings.fontSize = 'normal';
         if (settings.mode !== 'grade' && settings.mode !== 'hint') settings.mode = '';
@@ -2973,7 +3873,7 @@
         currentId = chats.length ? chats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id : null;
       }
       saveChats(); saveBookmarks(); saveUsage(); saveSettings();
-      applyTheme(); renderChips(); renderSubject(); renderModes(); renderAll(); renderCostUI(); updateBmCount(); renderDisplaySettings();
+      applyTheme(); renderChips(); renderSubject(); renderModes(); renderAll(); renderCostUI(); updateBmCount(); renderDisplaySettings(); updateToolBadges(); renderSearchUI();
       if (!drawerEl.hidden) renderDrawer();
       toast('복원 완료 · 대화 +' + addedC + ' · 북마크 +' + addedB, 2600);
     };
@@ -3027,23 +3927,82 @@
       if (!b) return;
       setSubject(b.dataset.subject);
     });
-    effortSelect.addEventListener('change', () => {
-      settings.effort = effortSelect.value;
+    effortSeg.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-effort]');
+      if (!b) return;
+      settings.effort = b.dataset.effort;
       saveSettings();
+      renderEffortUI();
+      toast('추론 강도: ' + (settings.effort === 'none' ? '끔' : settings.effort), 1300);
     });
 
-    // 풀이 모드 칩 (내 풀이 채점 / 힌트만)
-    modeChipsEl.addEventListener('click', (e) => {
+    // (v1.2.4) 풀이 모드 칩 제거: “채점해줘”·“힌트만”은 말로 요청하고 시스템 프롬프트 한 줄로 처리
+    if (modeChipsEl) modeChipsEl.addEventListener('click', (e) => {
       const b = e.target.closest('.mode-chip');
       if (!b) return;
       toggleMode(b.dataset.mode);
     });
 
     // 도구 (모드바 + 드로어)
-    el('btnCheat').addEventListener('click', openCheat);
-    el('dtoolCheat').addEventListener('click', () => { closeDrawer(); openCheat(); });
     el('dtoolFlash').addEventListener('click', openFlashcards);
+    el('dtoolWeak').addEventListener('click', () => { closeDrawer(); openWeakness(); });
+    el('dtoolSummary').addEventListener('click', () => { closeDrawer(); openSummary(); });
     el('dtoolExport').addEventListener('click', () => { closeDrawer(); exportBookmarksHtml(); });
+
+    // ⚠️ 함정 모달
+    weakBody.addEventListener('click', (e) => {
+      const del = e.target.closest('[data-weakdel]');
+      if (!del) return;
+      removeWeakness(del.dataset.weakdel);
+      renderWeakness();
+      updateToolBadges();
+      toast('함정을 지웠어', 1200);
+    });
+    el('weakClearAll').addEventListener('click', () => {
+      if (!weaknesses.length) { toast('지울 함정이 없어'); return; }
+      if (!window.confirm('자주 헷갈리는 함정을 모두 지울까?')) return;
+      weaknesses = []; saveWeakness(); renderWeakness(); updateToolBadges(); toast('함정을 모두 지웠어', 1300);
+    });
+
+    // 📚 내 요약집 모달
+    sumFilters.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-sumfilter]');
+      if (!b) return;
+      sumFilter = b.dataset.sumfilter || 'all';
+      renderSummary();
+    });
+    sumSearch.addEventListener('input', () => { sumQuery = sumSearch.value || ''; renderSummary(); });
+    sumSearch.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
+    sumBody.addEventListener('click', (e) => {
+      const del = e.target.closest('[data-sumdel]');
+      if (!del) return;
+      removeSummary(del.dataset.sumdel);
+      renderSummary();
+      updateToolBadges();
+      toast('요약집에서 뺐어', 1200);
+    });
+
+    // 🔍 검산 모달
+    verifyPick.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-verifymodel]');
+      if (!b || !verifyState) return;
+      const model = b.dataset.verifymodel;
+      const m = msgById(verifyState.msgId);
+      if (!m) return;
+      if (m.verify && m.verify.pending) return;
+      if (verifyState.model === model && m.verify && m.verify.content) return;
+      verifyState.error = null;
+      if (m.verify && m.verify.content && m.verify.model === model) { verifyState.model = model; renderVerifyModal(); return; }
+      startVerify(verifyState.msgId, model);
+    });
+
+    // 드로어: 과목별 모아보기 필터
+    chatFiltersEl.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-chatfilter]');
+      if (!b) return;
+      chatFilter = b.dataset.chatfilter || 'all';
+      renderChatList();
+    });
 
     // 음성 질문
     el('btnMic').addEventListener('click', toggleVoice);
@@ -3105,6 +4064,19 @@
         updateSendBtn();
         return;
       }
+      const lb = e.target.closest('[data-label]');
+      if (lb) {
+        const it = pendingImages[Number(lb.dataset.label)];
+        if (it) {
+          const cur = IMAGE_LABELS.indexOf(it.label);
+          it.label = IMAGE_LABELS[(cur + 1) % IMAGE_LABELS.length];
+          renderAttachments();
+          toast('사진 라벨: ' + it.label, 1100);
+        }
+        return;
+      }
+      const rot = e.target.closest('[data-rot]');
+      if (rot) { rotatePendingAt(Number(rot.dataset.rot)); return; }
       const cr = e.target.closest('[data-crop]');
       if (cr) openCrop(Number(cr.dataset.crop));
     });
@@ -3125,8 +4097,18 @@
     el('cropCancel').addEventListener('click', closeCrop);
     el('cropClose').addEventListener('click', closeCrop);
 
-    // 메시지 영역: 복사·다시 풀기·북마크·재시도·사진 확대·후속 질문·2모델 비교
+    // 메시지 영역: 복사·다시 풀기·북마크·재시도·사진 확대·후속 질문·2모델 비교·단계 체크·검산
     messagesEl.addEventListener('click', (e) => {
+      const stepOk = e.target.closest('[data-step-ok]');
+      if (stepOk) { const node = stepOk.closest('.msg'); const m = node && msgById(node.getAttribute('data-id')); if (m) handleStepOk(node, m, stepOk.dataset.stepOk); return; }
+      const stepConf = e.target.closest('[data-step-conf]');
+      if (stepConf) { const node = stepConf.closest('.msg'); const m = node && msgById(node.getAttribute('data-id')); if (m) handleStepConf(node, m, stepConf.dataset.stepConf); return; }
+      const stepSum = e.target.closest('[data-step-sum]');
+      if (stepSum) { const node = stepSum.closest('.msg'); const m = node && msgById(node.getAttribute('data-id')); if (m) handleStepSum(node, m, stepSum.dataset.stepSum); return; }
+      const paraSum = e.target.closest('[data-para-sum]');
+      if (paraSum) { e.stopPropagation(); const node = paraSum.closest('.msg'); const m = node && msgById(node.getAttribute('data-id')); if (m) handleParaSum(node, m, paraSum.dataset.paraSum, paraSum); return; }
+      const verifyBtn = e.target.closest('[data-verify]');
+      if (verifyBtn) { openVerify(verifyBtn.dataset.verify); return; }
       const fuBtn = e.target.closest('[data-followup]');
       if (fuBtn) { sendQuickText(fuBtn.dataset.followup); return; }
       const cmpBtn = e.target.closest('[data-compare]');
@@ -3169,7 +4151,7 @@
     el('examples').addEventListener('click', (e) => {
       const b = e.target.closest('.example');
       if (!b) return;
-      setSubject(b.dataset.subject || 'calc');
+      setSubject(b.dataset.subject || 'inter', { auto: true });
       inputEl.value = b.dataset.text || '';
       autoGrow();
       updateSendBtn();
@@ -3186,9 +4168,11 @@
         if (c.dataset.close === 'drawer') closeDrawer();
         else if (c.dataset.close === 'settings') closeSettings();
         else if (c.dataset.close === 'bookmark') closeBookmarkDetail();
-        else if (c.dataset.close === 'cheat') closeCheat();
         else if (c.dataset.close === 'flash') closeFlashcards();
         else if (c.dataset.close === 'compare') closeCompare();
+        else if (c.dataset.close === 'weak') closeWeakness();
+        else if (c.dataset.close === 'summary') closeSummary();
+        else if (c.dataset.close === 'verify') closeVerify();
       }
     });
     document.addEventListener('click', (e) => {
@@ -3201,8 +4185,10 @@
       if (!camModal.hidden) { closeLiveCamera(); return; }
       if (!cropModal.hidden) { closeCrop(); return; }
       if (!compareModal.hidden) { closeCompare(); return; }
+      if (!verifyModal.hidden) { closeVerify(); return; }
+      if (!weakModal.hidden) { closeWeakness(); return; }
+      if (!summaryModal.hidden) { closeSummary(); return; }
       if (!flashModal.hidden) { closeFlashcards(); return; }
-      if (!cheatModal.hidden) { closeCheat(); return; }
       if (!bookmarkModal.hidden) { closeBookmarkDetail(); return; }
       if (!costPopover.hidden) { toggleCostPopover(false); return; }
       if (!lightbox.hidden) { lightbox.hidden = true; lightboxImg.src = ''; return; }
@@ -3314,6 +4300,14 @@
     setMaxTokens.addEventListener('input', () => { settings.maxTokens = setMaxTokens.value.trim(); saveSettings(); });
     setEffortAll.addEventListener('change', () => { settings.effortAll = setEffortAll.checked; saveSettings(); });
     setAutoModel.addEventListener('change', () => { settings.autoModel = setAutoModel.checked; saveSettings(); });
+    if (setAutoSubject) setAutoSubject.addEventListener('change', () => {
+      settings.subjectAuto = setAutoSubject.checked;
+      saveSettings();
+      toast(settings.subjectAuto ? '과목 자동 분류 켜짐 — 보내는 질문으로 과목을 골라' : '과목 자동 분류 꺼짐 — 고른 과목을 유지해', 1600);
+    });
+    // 🌐 최신 개정 웹검색 토글 (상단 과목바 옆 + 설정 스위치)
+    if (btnWebSearch) btnWebSearch.addEventListener('click', toggleWebSearch);
+    if (setWebSearchBox) setWebSearchBox.addEventListener('change', () => setWebSearch(setWebSearchBox.checked));
     el('btnTest').addEventListener('click', testConnection);
     el('btnAddModel').addEventListener('click', addCustomModel);
     setCustomModel.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomModel(); } });
@@ -3376,14 +4370,6 @@
       saveChats();
       renderAll();
       toast('대화 기록을 모두 지웠어');
-    });
-
-    // 공식·기준서
-    el('cheatTabs').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-cheattab]');
-      if (!b) return;
-      cheatTab = b.dataset.cheattab;
-      renderCheat();
     });
 
     // 플래시카드 (탭 뒤집기 · 버튼 · 스와이프)
@@ -3499,6 +4485,8 @@
     updateBmCount();
     renderDisplaySettings();
     renderCostUI();
+    renderSearchUI();
+    updateToolBadges();
     closeLiveCamera();
     if (chats.length) scrollBottom(true);
     registerSW();
@@ -3506,7 +4494,7 @@
     window.__cpa = {
       version: APP_VERSION,
       renderMarkdown: renderMarkdown,
-      state: () => ({ settings: settings, chats: chats, currentId: currentId, bookmarks: bookmarks, usage: usageLog }),
+      state: () => ({ settings: settings, chats: chats, currentId: currentId, bookmarks: bookmarks, usage: usageLog, weaknesses: weaknesses, summaries: summaries }),
       cropState: () => crop ? { rect: Object.assign({}, crop.rect), dispW: crop.dispW, dispH: crop.dispH, iw: crop.iw, ih: crop.ih } : null,
       dueCount: dueCount,
       enhanceDocumentImage: enhanceDocumentImage,
@@ -3514,10 +4502,18 @@
       systemPromptFor: systemPromptFor,
       systemPrompt: () => systemPromptFor(settings.subject, settings.detail),
       prompts: SYSTEM_PROMPTS,
+      searchPrompts: SEARCH_PROMPTS,
+      searchPrompt: () => searchPromptFor(settings.subject),
+      classifySubject: classifySubject,
+      kindOfSubject: kindOfSubject,
+      webSearchActive: (m) => webSearchActive(m),
       models: () => MODEL_PRESETS.map(m => ({ id: m.id, hint: m.hint, price: m.price.slice() })),
       recommend: () => ({ calc: Object.assign({}, RECOMMEND.calc), audit: Object.assign({}, RECOMMEND.audit) }),
       priceFor: priceFor,
-      pending: () => pendingImages.map(it => ({ id: it.id, mode: it.mode, rot: it.rot, width: it.width, height: it.height, ms: it.ms, url: it.url, base: it.base })),
+      pending: () => pendingImages.map(it => ({ id: it.id, mode: it.mode, rot: it.rot, label: it.label, width: it.width, height: it.height, ms: it.ms, url: it.url, base: it.base })),
+      weaknesses: () => weaknesses.map(w => Object.assign({}, w)),
+      summaries: () => summaries.map(s => Object.assign({}, s)),
+      replayHook: (fn) => fn(),
     };
   }
 
