@@ -6,7 +6,9 @@
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.2.5';
+  const APP_VERSION = '1.2.6';
+  const LS_DRAFT = 'cpaStudy.draft.v1';          // 입력창 질문 초안 (v1.2.6)
+  const LS_INFLIGHT = 'cpaStudy.draftInflight.v1'; // 전송 중이던 초안 표시 (v1.2.6)
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
@@ -25,6 +27,9 @@
   const ENHANCE_MODES = ['auto', 'scan', 'graphic', 'off']; // 자동 선명 / 흑백 스캔 / 그림·도표 보존 / 원본
   const ENHANCE_LABEL = { auto: '자동 선명 (권장)', scan: '흑백 스캔', graphic: '그림·도표 보존', off: '끄기' };
   const IMAGE_LABELS = ['문제', '내 풀이', '해답', '참고'];  // 사진 썸네일 라벨 (탭하면 다음 라벨로)
+  const DRAFT_DB = 'cpaStudyDraftDB';   // v1.2.6: 초안 사진·보낸 사진 백업 (IndexedDB)
+  const DRAFT_STORE = 'kv';             // pendingImages 등
+  const SENT_IMG_STORE = 'sentImages';  // 대화 메시지 사진 백업 (키 = 메시지 id)
   const MAX_WEAKNESS = 60;       // 자주 헷갈리는 함정 최대 보관 수
   const MAX_SUMMARY = 200;       // 내 요약집 최대 보관 수
   const CACHE_RATE = 0.1;        // 캐시 토큰은 입력가의 10%로 추정
@@ -131,10 +136,10 @@
   // 과목×스타일별 시스템 프롬프트 — 상세 모드는 단계별 공식·대입·중간계산과 표·함정까지 요구한다
   const SYSTEM_PROMPTS = {
     detail: {
-      // v1.2.5: 초간결 프롬프트 — 고정 4단 마크다운/표를 강제하지 않고 자연스럽게 자세히 풀게 한다.
-      // 맨 마지막 ## 🎯 정답/결론 섹션만 요구하고, 화면에서는 렌더링 단계에서 그 카드를 맨 위로 끌어올린다.
-      calc: '단계별로 꼼꼼히 풀고 검산한 뒤, 맨 마지막에 ## 🎯 정답 섹션으로 최종 답을 알려줘. 한국어로 이해하기 쉽게 설명하고 수식은 $...$ LaTeX로 써. 문제에 없는 조건은 지어내지 마.',
-      audit: '관련 기준서 근거를 들어 O/X(또는 결론)와 이유를 이해하기 쉽게 설명하고, 헷갈리는 예외가 있으면 짚어준 뒤 맨 마지막에 ## 🎯 결론 섹션으로 정리해줘. 확실하지 않은 기준서 번호·문단은 지어내지 마.',
+      // v1.2.6: v1.2.5 초간결 프롬프트로 답변이 1/3 토막(2,969→882자)나 "풀이가 부실해" 지적 → 과외 선생님급 친절·상세 설명으로 복구.
+      // 형식·표 강제는 하지 않되 각 단계의 이유·공식·대입·중간계산을 빠짐없이 요구하고, 맨 마지막 ## 🎯 정답/결론 섹션만 요구(렌더링에서 맨 위 카드로 끌어올림).
+      calc: '너는 CPA 2차 수험생을 가르치는 친절한 과외 선생님처럼 설명해줘. 수험생이 혼자 읽고도 한 번에 완전히 이해할 수 있도록 풀이를 건너뛰거나 요약하지 말고 충분히 자세하게 써줘. 각 단계마다 (1) 왜 이 방법을 쓰는지 이유 (2) 적용 공식 (3) 대입한 숫자와 중간 계산 과정을 빠짐없이 적고, 단위와 자주 헷갈리는 조건·함정도 자연스럽게 짚어줘. 다른 방법으로 검산까지 한 뒤, 맨 마지막에 ## 🎯 정답 섹션으로 최종 답을 깔끔하게 정리해줘. 한국어로 자연스럽게 쓰고 수식은 $...$ LaTeX로 써. 문제에 없는 조건은 지어내지 마.',
+      audit: '너는 CPA 2차 회계감사 과외 선생님처럼 설명해줘. 수험생이 혼자 읽고도 이해할 수 있도록 요약하지 말고 충분히 자세하게 써줘. (1) 사례의 핵심 쟁점 (2) 관련 기준서 요구사항과 그 취지 (3) 문제의 사실을 하나씩 대입한 논리 전개 (4) 반대 결론이 나오는 예외나 시험에서 자주 파는 함정을 빠짐없이 설명한 뒤, 맨 마지막에 ## 🎯 결론 섹션으로 최종 판단을 정리해줘. 확실하지 않은 기준서 번호·문단은 지어내지 마.',
       free: '',
     },
     concise: {
@@ -220,34 +225,266 @@
   try { currentId = localStorage.getItem(LS_CURRENT) || null; } catch (e) { currentId = null; }
 
   function saveChats() {
-    try {
-      localStorage.setItem(LS_CHATS, JSON.stringify(chats));
+    const tryWrite = () => {
+      try { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); return true; } catch (er) { return false; }
+    };
+    if (tryWrite()) return true;
+    // 저장 공간 부족(QuotaExceededError) → 사진을 통째로 날리지 않고 IndexedDB에 백업한 뒤 서서히 비운다 (v1.2.6)
+    const backup = {};   // 이번에 비운 메시지 id → 사진 배열 (IDB 쓰기가 늦어도 바로 보관할 수 있게 기억)
+    const strip = (m) => {
+      if (!m || !m.images || !m.images.length) return false;
+      backup[m.id] = m.images.slice();
+      try { idbPut(SENT_IMG_STORE, m.id, backup[m.id]); } catch (er) { /* ignore */ }
+      m.images = [];
+      m.imgOffloaded = true;
       return true;
-    } catch (e) {
-      // 저장 공간 부족 → 현재 대화를 제외한 오래된 대화의 사진부터 정리
-      const older = chats.filter(c => c.id !== currentId).sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
-      let freed = 0;
-      for (const c of older) {
-        for (const m of c.messages) {
-          if (m.images && m.images.length) { freed += m.images.length; m.images = []; }
-        }
-        if (freed > 0) break;
-      }
-      try {
-        localStorage.setItem(LS_CHATS, JSON.stringify(chats));
-        if (freed) toast('저장 공간이 부족해서 오래된 사진을 정리했어');
-        return true;
-      } catch (e2) {
-        // 그래도 부족하면 가장 최근 대화 3개만 남긴다
-        chats = [...chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 3);
-        if (!chats.some(c => c.id === currentId)) currentId = chats[0] ? chats[0].id : null;
-        try {
-          localStorage.setItem(LS_CHATS, JSON.stringify(chats));
-          toast('저장 공간이 부족해서 오래된 대화를 정리했어');
+    };
+    // ① 현재 대화를 뺀 오래된 대화의 사진부터 (오래된 순)
+    const older = chats.filter(c => c.id !== currentId).sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+    for (const c of older) {
+      let changed = false;
+      for (const m of c.messages) if (strip(m)) changed = true;
+      if (changed && tryWrite()) { toast('저장 공간이 부족해서 오래된 사진을 정리했어'); return true; }
+    }
+    // ② 현재 대화의 지난 사진 → 가장 최근 사진 메시지 순으로 (사진은 기기 보관함(IDB)에 남는다)
+    const cur = chats.find(c => c.id === currentId);
+    if (cur) {
+      const withImg = cur.messages.filter(m => m.images && m.images.length);
+      for (let k = 0; k < withImg.length; k++) {
+        strip(withImg[k]);
+        if (tryWrite()) {
+          toast(k < withImg.length - 1
+            ? '저장 공간이 부족해서 지난 사진을 정리했어'
+            : '사진이 커서 대화 사진은 기기 보관함에 따로 저장했어');
           return true;
-        } catch (e3) { return false; }
+        }
       }
     }
+    // ③ 그래도 부족하면 가장 최근 대화 3개만 남긴다
+    chats = [...chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 3);
+    if (!chats.some(c => c.id === currentId)) currentId = chats[0] ? chats[0].id : null;
+    if (tryWrite()) { toast('저장 공간이 부족해서 오래된 대화를 정리했어'); return true; }
+    toast('저장 공간이 부족해서 이번 내용을 저장하지 못했어');
+    return false;
+  }
+
+  /* ───────────────────────── 임시저장 — 질문 초안·대기 사진 (v1.2.6) ───────────────────────── */
+  // 글자는 localStorage(cpaStudy.draft.v1), 큰 base64 사진은 IndexedDB(cpaStudyDraftDB)에 보관한다.
+  // 나갔다 들어와도 질문 내용과 사진이 살아 있게 하고, 전송에 성공했을 때만 지운다.
+  let draftDbPromise = null;
+  let draftTextTimer = null;
+  let draftTextLastSaved = null;
+  let pendingPersistChain = Promise.resolve();
+  let inFlightSend = null;   // { id(userMsg id), asstId, chatId, newChat, prevCurrentId, prevTitle, prevUpdatedAt, prevSubject, text, items, committed }
+
+  function openDraftDB() {
+    if (draftDbPromise) return draftDbPromise;
+    draftDbPromise = new Promise((resolve, reject) => {
+      try {
+        if (!window.indexedDB) { reject(new Error('no indexedDB')); return; }
+        const req = indexedDB.open(DRAFT_DB, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          try {
+            if (!db.objectStoreNames.contains(DRAFT_STORE)) db.createObjectStore(DRAFT_STORE);
+            if (!db.objectStoreNames.contains(SENT_IMG_STORE)) db.createObjectStore(SENT_IMG_STORE);
+          } catch (e) { /* ignore */ }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('idb open failed'));
+        req.onblocked = () => reject(new Error('idb blocked'));
+      } catch (e) { reject(e); }
+    }).catch(() => null);
+    return draftDbPromise;
+  }
+  function idbDo(store, mode, fn) {
+    return openDraftDB().then(db => {
+      if (!db) return undefined;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(store, mode);
+          const os = tx.objectStore(store);
+          let result;
+          const rq = fn(os);
+          if (rq) rq.onsuccess = () => { result = rq.result; };
+          tx.oncomplete = () => resolve(result);
+          tx.onerror = () => resolve(undefined);
+          tx.onabort = () => resolve(undefined);
+        } catch (e) { resolve(undefined); }
+      });
+    }).catch(() => undefined);
+  }
+  function idbGet(store, key) { return idbDo(store, 'readonly', os => os.get(key)); }
+  function idbPut(store, key, value) { return idbDo(store, 'readwrite', os => os.put(value, key)); }
+  function idbDel(store, key) { return idbDo(store, 'readwrite', os => os.delete(key)); }
+  function idbClear(store) { return idbDo(store, 'readwrite', os => os.clear()); }
+  function idbAll(store) {
+    return openDraftDB().then(db => {
+      if (!db) return [];
+      return new Promise((resolve) => {
+        const out = [];
+        try {
+          const tx = db.transaction(store, 'readonly');
+          const rq = tx.objectStore(store).openCursor();
+          rq.onsuccess = () => {
+            const cur = rq.result;
+            if (cur) { out.push({ key: cur.key, value: cur.value }); cur.continue(); }
+          };
+          tx.oncomplete = () => resolve(out);
+          tx.onerror = () => resolve(out);
+          tx.onabort = () => resolve(out);
+        } catch (e) { resolve(out); }
+      });
+    }).catch(() => []);
+  }
+
+  function readStoredDraft() {
+    try {
+      const o = JSON.parse(localStorage.getItem(LS_DRAFT) || 'null');
+      return (o && typeof o === 'object') ? o : null;
+    } catch (e) { return null; }
+  }
+  function saveDraftTextNow() {
+    if (draftTextTimer) { clearTimeout(draftTextTimer); draftTextTimer = null; }
+    if (!inputEl) return;
+    const text = inputEl.value || '';
+    if (text === draftTextLastSaved) return;
+    draftTextLastSaved = text;
+    try {
+      if (text) localStorage.setItem(LS_DRAFT, JSON.stringify({ text: text, ts: Date.now() }));
+      else localStorage.removeItem(LS_DRAFT);
+    } catch (e) { /* ignore */ }
+  }
+  function scheduleDraftTextSave() {
+    if (draftTextTimer) clearTimeout(draftTextTimer);
+    draftTextTimer = setTimeout(saveDraftTextNow, 180);
+  }
+  function pendingSnapshot() {
+    return pendingImages.map(it => ({
+      id: it.id, base: it.base, baseW: it.baseW, baseH: it.baseH, mode: it.mode, rot: it.rot,
+      url: it.url, width: it.width, height: it.height, ms: it.ms, label: it.label
+    }));
+  }
+  // 대기 중 사진을 IndexedDB에 즉시 반영 (변경 때마다 호출 — pagehide 때도 빠지지 않게)
+  function persistPendingNow() {
+    if (inFlightSend && !inFlightSend.committed) return pendingPersistChain;   // 전송 중이면 보낸 초안을 지우지 않는다
+    const items = pendingSnapshot();
+    pendingPersistChain = pendingPersistChain.then(() => {
+      if (!items.length) return idbDel(DRAFT_STORE, 'pendingImages');
+      return idbPut(DRAFT_STORE, 'pendingImages', { items: items, ts: Date.now() });
+    }).catch(() => undefined);
+    return pendingPersistChain;
+  }
+  function clearDraftStorage() {
+    if (draftTextTimer) { clearTimeout(draftTextTimer); draftTextTimer = null; }
+    draftTextLastSaved = '';
+    try { localStorage.removeItem(LS_DRAFT); } catch (e) { /* ignore */ }
+    pendingPersistChain = pendingPersistChain.then(() => idbDel(DRAFT_STORE, 'pendingImages')).catch(() => undefined);
+  }
+  function restorePendingFromIDB() {
+    return idbGet(DRAFT_STORE, 'pendingImages').then(rec => {
+      const items = rec && Array.isArray(rec.items) ? rec.items : [];
+      if (!items.length || pendingImages.length) return;
+      pendingImages = items.filter(it => it && it.id && it.url).slice(0, MAX_IMAGES).map(it => ({
+        id: it.id,
+        base: it.base || it.url, baseW: Number(it.baseW) || Number(it.width) || 0, baseH: Number(it.baseH) || Number(it.height) || 0,
+        mode: normalizeEnhanceMode(it.mode), rot: Number(it.rot) || 0,
+        url: it.url, width: Number(it.width) || 0, height: Number(it.height) || 0, ms: Number(it.ms) || 0,
+        label: IMAGE_LABELS.indexOf(it.label) !== -1 ? it.label : undefined
+      }));
+      renderAttachments();
+      updateSendBtn();
+    }).catch(() => {});
+  }
+  function restoreDraftOnInit() {
+    // 전송 중에 앱이 종료됐던 경우: 질문이 이미 대화에 저장돼 있으면 초안은 비운다 (중복 방지)
+    let infl = null;
+    try { infl = JSON.parse(localStorage.getItem(LS_INFLIGHT) || 'null'); } catch (e) { infl = null; }
+    if (infl && infl.userMsgId) {
+      const ch = chats.find(c => c.id === infl.chatId);
+      const saved = !!(ch && ch.messages.some(m => m.id === infl.userMsgId));
+      try { localStorage.removeItem(LS_INFLIGHT); } catch (e) { /* ignore */ }
+      if (saved) { clearDraftStorage(); return; }
+    }
+    const d = readStoredDraft();
+    if (d && typeof d.text === 'string' && d.text) {
+      inputEl.value = d.text;
+      draftTextLastSaved = d.text;
+      autoGrow();
+      updateSendBtn();
+    } else {
+      draftTextLastSaved = inputEl.value || '';
+    }
+    restorePendingFromIDB();
+  }
+  // 대화에 보낸 사진이 localStorage 한도로 비워진 경우 IndexedDB 백업에서 되살린다 (v1.2.6)
+  function hydrateOffloadedImages() {
+    return idbAll(SENT_IMG_STORE).then(entries => {
+      if (!entries.length) return;
+      const map = {};
+      entries.forEach(en => { map[en.key] = en.value; });
+      let changed = false;
+      chats.forEach(c => c.messages.forEach(m => {
+        if (m && m.imgOffloaded && (!m.images || !m.images.length) && Array.isArray(map[m.id]) && map[m.id].length) {
+          m.images = map[m.id]; changed = true;
+        }
+      }));
+      if (changed) renderAll();
+    }).catch(() => {});
+  }
+
+  // 전송 성공(첫 응답 도착) → 그때서야 초안을 지운다
+  function commitInFlightSend(asst) {
+    const inf = inFlightSend;
+    if (!inf || !asst || inf.asstId !== asst.id || inf.committed) return;
+    inf.committed = true;
+    inFlightSend = null;
+    try { localStorage.removeItem(LS_INFLIGHT); } catch (e) { /* ignore */ }
+    const cur = readStoredDraft();
+    if (cur && typeof cur.text === 'string' && cur.text === inf.text) {
+      if (draftTextTimer) { clearTimeout(draftTextTimer); draftTextTimer = null; }
+      draftTextLastSaved = '';
+      try { localStorage.removeItem(LS_DRAFT); } catch (e) { /* ignore */ }
+    }
+    // 그 사이 새 사진을 붙였으면 그건 남긴다 — 저장된 초안 사진이 이번 전송분과 같을 때만 지움
+    idbGet(DRAFT_STORE, 'pendingImages').then(rec => {
+      const ids = rec && Array.isArray(rec.items) ? rec.items.map(it => it.id) : [];
+      const same = ids.length === inf.items.length && ids.every((id, i) => inf.items[i] && id === inf.items[i].id);
+      if (same) return idbDel(DRAFT_STORE, 'pendingImages');
+      return undefined;
+    }).catch(() => {});
+  }
+  // 전송 실패(네트워크·HTTP 오류·응답 전 중단) → 방금 메시지를 되돌리고 질문·사진을 입력창에 그대로 복원
+  function rollbackInFlightSend(chat, asst) {
+    const inf = inFlightSend;
+    if (!inf || !asst || inf.asstId !== asst.id || inf.committed) return false;
+    inFlightSend = null;
+    try { localStorage.removeItem(LS_INFLIGHT); } catch (e) { /* ignore */ }
+    chat.messages = chat.messages.filter(m => m.id !== inf.id && m.id !== asst.id);
+    if (inf.newChat) {
+      chats = chats.filter(c => c.id !== chat.id);
+      currentId = (inf.prevCurrentId && chats.some(c => c.id === inf.prevCurrentId)) ? inf.prevCurrentId : null;
+      try { if (currentId) localStorage.setItem(LS_CURRENT, currentId); else localStorage.removeItem(LS_CURRENT); } catch (e) { /* ignore */ }
+    } else {
+      chat.title = inf.prevTitle;
+      chat.updatedAt = inf.prevUpdatedAt || Date.now();
+      chat.subject = inf.prevSubject;
+    }
+    if (inf.text) {
+      const nowVal = inputEl.value || '';
+      if (!nowVal) inputEl.value = inf.text;
+      else if (nowVal.indexOf(inf.text) === -1) inputEl.value = inf.text.replace(/\s+$/, '') + '\n' + nowVal;
+      autoGrow();
+    }
+    if (inf.items && inf.items.length) {
+      const rest = pendingImages.filter(it => !inf.items.some(x => x.id === it.id));
+      pendingImages = inf.items.concat(rest).slice(0, MAX_IMAGES);
+    }
+    renderAttachments();
+    updateSendBtn();
+    saveDraftTextNow();
+    persistPendingNow();
+    return true;
   }
 
   /* ───────────────────────── 북마크(오답노트) 저장 ───────────────────────── */
@@ -698,19 +935,20 @@
 
   /* ───────────────────────── 풀이 모드 (채점 · 힌트만) ───────────────────────── */
   function renderModes() {
-    if (!modeChipsEl) return;
-    modeChipsEl.querySelectorAll('.mode-chip').forEach(b => {
-      const on = settings.mode === b.dataset.mode;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
+    if (modeChipsEl) {
+      modeChipsEl.querySelectorAll('.mode-chip').forEach(b => {
+        const on = settings.mode === b.dataset.mode;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
     updatePlaceholder();
   }
   function updatePlaceholder() {
     if (voice.listening) return;
     if (settings.mode === 'grade') inputEl.placeholder = '내 풀이를 붙여넣어줘…';
     else if (settings.mode === 'hint') inputEl.placeholder = '문제를 올리면 힌트만…';
-    else inputEl.placeholder = '문제 사진·질문 입력…';
+    else inputEl.placeholder = '문제 사진 또는 질문 입력';
   }
   function toggleMode(mode) {
     settings.mode = settings.mode === mode ? '' : mode;
@@ -1832,6 +2070,7 @@
       entry.url = r.dataUrl; entry.width = r.width; entry.height = r.height;
       entry.rot = (entry.rot + 90) % 360;
       renderAttachments();
+      persistPendingNow();
       toast((entry.label ? entry.label + ' 사진 ' : '') + '90° 회전했어', 1200);
     } catch (e) {
       toast('회전에 실패했어', 1600);
@@ -2293,6 +2532,7 @@
         await rederivePendingEntry(entry);
       }
       renderAttachments();
+      persistPendingNow();
       const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
       const label = m === 'scan' ? '흑백 스캔' : (m === 'off' ? '원본' : '선명화 ON');
       toast(label + ' 적용 · ' + (Math.round(t1 - t0) / 1000).toFixed(2) + '초', 1500);
@@ -2311,6 +2551,7 @@
       entry.url = r.dataUrl; entry.width = r.width; entry.height = r.height;
       entry.rot = (entry.rot + 90) % 360;
       renderAttachments();
+      persistPendingNow();
       toast('90° 회전했어', 1200);
     } catch (e) {
       toast('회전에 실패했어', 1600);
@@ -2334,6 +2575,7 @@
     }
     renderAttachments();
     updateSendBtn();
+    persistPendingNow();
   }
 
   /* ───────────────────────── 사진 자르기 (문제 영역만) ───────────────────────── */
@@ -2515,6 +2757,7 @@
     closeCrop();
     renderAttachments();
     updateSendBtn();
+    persistPendingNow();
     toast('문제 부분만 잘랐어 (' + ow + '×' + oh + ')', 1600);
   }
 
@@ -2712,12 +2955,25 @@
         if (choice && choice.finish_reason) asst.finish = choice.finish_reason;
         if (data && data.usage) asst.usage = makeUsage(data.usage, model);
         if (!asst.content && !asst.reasoning) throw new ApiError(0, '빈 응답을 받았어');
+        commitInFlightSend(asst);   // v1.2.6: 응답이 왔을 때만 초안 삭제
       } else {
-        await readStream(res, asst, () => updateStreamingMessage(chat, asst, false));
+        await readStream(res, asst, () => {
+          if (asst.content || asst.reasoning) commitInFlightSend(asst);   // 첫 토큰 도착 = 전송 성공
+          updateStreamingMessage(chat, asst, false);
+        });
         if (!asst.content && !asst.reasoning) throw new ApiError(0, '빈 응답을 받았어');
+        commitInFlightSend(asst);
       }
     } catch (err) {
-      if (err && err.name === 'AbortError') {
+      const isAbort = !!(err && err.name === 'AbortError');
+      if (rollbackInFlightSend(chat, asst)) {
+        // v1.2.6: 전송 실패(HTTP 오류·네트워크·응답 전 중단) → 방금 메시지를 치우고 질문·사진을 입력창에 그대로 복원
+        if (isAbort) toast('중단했어 · 질문과 사진은 입력창에 그대로 있어', 2600);
+        else {
+          const why = (err && err.name === 'ApiError') ? (err.status ? 'HTTP ' + err.status : '네트워크 오류') : '전송 오류';
+          toast('전송 실패(' + why + ') · 질문과 사진은 입력창에 그대로 있어', 3000);
+        }
+      } else if (isAbort) {
         asst.aborted = true;
         if (!asst.content && !asst.reasoning) { asst.aborted = false; asst.error = '중단됐어.'; asst.canRetry = true; }
       } else {
@@ -2739,13 +2995,14 @@
     }
   }
 
-  function startAssistant(chat, apiMessages) {
+  function startAssistant(chat, apiMessages, sendInf) {
     const asst = {
       id: uid(), role: 'assistant', content: '', reasoning: '',
       model: settings.model, effort: settings.effort, subject: settings.subject,
       webSearch: webSearchActive(settings.model), citations: [],
       ts: Date.now(), usage: null, error: null,
     };
+    if (sendInf) sendInf.asstId = asst.id;
     chat.messages.push(asst);
     saveChats();
     renderAll();
@@ -2771,10 +3028,17 @@
       openSettings();
       return;
     }
+    // v1.2.6: 보내기 직전 초안을 한 번 더 확실히 저장해 둔다 (전송 성공 전까지 지우지 않음)
+    saveDraftTextNow();
+    persistPendingNow();
     // 자동 과목 분류 → 과목별 추천 모델·추론 자동 적용 (v1.2.4)
     const det = applyAutoSubject(text);
     const subj = det || settings.subject;
+    const prevChat = getCurrentChat();
     const chat = ensureChat();
+    const prevTitle = chat.title || '';
+    const prevUpdatedAt = chat.updatedAt || 0;
+    const prevSubject = chat.subject;
     const weak = pickWeaknesses(subj, text);
     const userMsg = { id: uid(), role: 'user', content: text, images: images, ts: Date.now(), subject: subj };
     if (images.length) userMsg.imageLabels = labels;
@@ -2784,15 +3048,25 @@
     chat.subject = subj;
     if (!chat.title) chat.title = makeTitle(text, images.length);
     chat.updatedAt = Date.now();
+    // 보낸 사진은 IndexedDB에도 백업 (localStorage 한도로 비워져도 되살릴 수 있게)
+    if (images.length) { try { idbPut(SENT_IMG_STORE, userMsg.id, images.slice()); } catch (e) { /* ignore */ } }
 
     const apiMessages = buildApiMessages(chat, null, webSearchActive(settings.model), undefined, weak);
+
+    inFlightSend = {
+      id: userMsg.id, asstId: null, chatId: chat.id, newChat: !prevChat,
+      prevCurrentId: prevChat ? prevChat.id : null, prevTitle: prevTitle, prevUpdatedAt: prevUpdatedAt, prevSubject: prevSubject,
+      text: inputEl.value || '', items: pendingImages.slice(), committed: false
+    };
+    try { localStorage.setItem(LS_INFLIGHT, JSON.stringify({ userMsgId: userMsg.id, chatId: chat.id, ts: Date.now() })); } catch (e) { /* ignore */ }
 
     inputEl.value = '';
     autoGrow();
     pendingImages = [];
     renderAttachments();
+    updateSendBtn();
 
-    startAssistant(chat, apiMessages);
+    startAssistant(chat, apiMessages, inFlightSend);
   }
 
   // 원탭 후속 질문처럼 입력창을 거치지 않고 바로 보내기
@@ -3425,6 +3699,7 @@
       inputEl.value = voice.base + txt;
       autoGrow();
       updateSendBtn();
+      scheduleDraftTextSave();
     };
     rec.onerror = (ev) => {
       const code = ev && ev.error;
@@ -3440,6 +3715,7 @@
       updatePlaceholder();
       updateSendBtn();
       if (inputEl.value.trim()) { autoGrow(); }
+      saveDraftTextNow();
     };
     try { rec.start(); } catch (e) {
       voice.listening = false; voice.rec = null;
@@ -3521,6 +3797,7 @@
     try {
       const entry = await createPendingEntry(base.dataUrl, base.width, base.height, normalizeEnhanceMode(settings.enhance), base.canvas);
       pendingImages.push(entry);
+      persistPendingNow();
     } catch (e) { toast(e.message || '촬영에 실패했어', 1600); return; }
     renderAttachments();
     updateSendBtn();
@@ -4055,7 +4332,7 @@
     el('btnMic').addEventListener('click', toggleVoice);
 
     // 입력
-    inputEl.addEventListener('input', () => { autoGrow(); updateSendBtn(); });
+    inputEl.addEventListener('input', () => { autoGrow(); updateSendBtn(); scheduleDraftTextSave(); });
     inputEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
@@ -4109,6 +4386,7 @@
         pendingImages.splice(Number(rm.dataset.rm), 1);
         renderAttachments();
         updateSendBtn();
+        persistPendingNow();
         return;
       }
       const lb = e.target.closest('[data-label]');
@@ -4118,6 +4396,7 @@
           const cur = IMAGE_LABELS.indexOf(it.label);
           it.label = IMAGE_LABELS[(cur + 1) % IMAGE_LABELS.length];
           renderAttachments();
+          persistPendingNow();
           toast('사진 라벨: ' + it.label, 1100);
         }
         return;
@@ -4202,6 +4481,7 @@
       inputEl.value = b.dataset.text || '';
       autoGrow();
       updateSendBtn();
+      scheduleDraftTextSave();
       inputEl.focus();
     });
     el('welcomeSettings').addEventListener('click', openSettings);
@@ -4312,6 +4592,7 @@
         const c = chats.find(x => x.id === id);
         if (!c) return;
         if (!window.confirm('이 대화를 삭제할까? "' + (c.title || '새 대화') + '"')) return;
+        c.messages.forEach(m => { if (m && m.id) idbDel(SENT_IMG_STORE, m.id); });
         chats = chats.filter(x => x.id !== id);
         if (currentId === id) {
           currentId = null;
@@ -4331,6 +4612,7 @@
       chats = [];
       currentId = null;
       try { localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_CURRENT); } catch (e) { /* ignore */ }
+      idbClear(SENT_IMG_STORE);
       renderAll();
       closeDrawer();
       toast('대화 기록을 모두 지웠어');
@@ -4415,6 +4697,7 @@
       chats = [];
       currentId = null;
       try { localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_CURRENT); } catch (e) { /* ignore */ }
+      idbClear(SENT_IMG_STORE);
       saveChats();
       renderAll();
       toast('대화 기록을 모두 지웠어');
@@ -4493,6 +4776,18 @@
     });
     window.addEventListener('appinstalled', () => { btnInstall.hidden = true; toast('홈 화면에 설치됐어!'); });
 
+    // v1.2.6: 앱을 닫거나 화면이 가려질 때 초안 글자·사진을 즉시 저장 (카메라 가고 돌아와도 유지)
+    const flushDraftNow = () => {
+      try { saveDraftTextNow(); } catch (e) { /* ignore */ }
+      try { persistPendingNow(); } catch (e) { /* ignore */ }
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushDraftNow();
+    });
+    window.addEventListener('pagehide', flushDraftNow);
+    window.addEventListener('beforeunload', flushDraftNow);
+    window.addEventListener('blur', () => { try { saveDraftTextNow(); } catch (e) { /* ignore */ } });
+
     // 다른 탭에서 바뀐 내용 반영
     window.addEventListener('storage', (e) => {
       if (e.key !== LS_CHATS || streaming) return;
@@ -4538,6 +4833,9 @@
     updateToolBadges();
     closeLiveCamera();
     if (chats.length) scrollBottom(true);
+    // v1.2.6: 나갔다 들어와도 질문 글자·대기 사진 복원 + 용량으로 비운 대화 사진 되살리기
+    restoreDraftOnInit();
+    hydrateOffloadedImages();
     registerSW();
     // 진단·테스트용
     window.__cpa = {
@@ -4560,6 +4858,7 @@
       recommend: () => ({ calc: Object.assign({}, RECOMMEND.calc), audit: Object.assign({}, RECOMMEND.audit) }),
       priceFor: priceFor,
       pending: () => pendingImages.map(it => ({ id: it.id, mode: it.mode, rot: it.rot, label: it.label, width: it.width, height: it.height, ms: it.ms, url: it.url, base: it.base })),
+      draft: () => ({ text: readStoredDraft(), inflight: inFlightSend ? { id: inFlightSend.id, committed: inFlightSend.committed } : null }),
       weaknesses: () => weaknesses.map(w => Object.assign({}, w)),
       summaries: () => summaries.map(s => Object.assign({}, s)),
       replayHook: (fn) => fn(),

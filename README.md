@@ -1,7 +1,17 @@
 # CPA 풀이 — 초경량 CPA 문제 풀이 AI 채팅 PWA
 
 문제 사진을 찍어 올리면 풀이 과정과 LaTeX 수식을 풀어주는 모바일 퍼스트 PWA (프레임워크·빌드 없음).
-GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.5)
+GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.6)
+
+## 핵심 기능 (v1.2.6)
+- **💾 질문·사진 임시저장 — 나갔다 들어와도 살아 있음(v1.2.6)**:
+  - 입력창 질문 글자는 `localStorage['cpaStudy.draft.v1']`에 디바운스(180ms) + `visibilitychange`(hidden)·`pagehide`·`beforeunload`·`blur` 때 즉시 저장. 앱을 완전히 닫았다 열거나 사진 찍고 돌아와도 그대로 복원.
+  - 첨부 대기 사진(`pendingImages`)은 용량이 커서 **IndexedDB `cpaStudyDraftDB`(kv: `pendingImages`)**에 통째로 저장 — 사진·순서·라벨(`문제/내 풀이/해답/참고`)·보정 모드(`auto/scan/graphic/off`)·회전·해상도까지 리로드 후 100% 복원. 사진 추가·삭제·라벨·보정·회전·자르기 때마다 즉시 반영.
+  - **전송 성공(첫 토큰/응답 도착) 시에만 초안 삭제.** HTTP 500·네트워크 오류·응답 전 중단이면 방금 메시지를 되돌리고 질문·사진을 입력창에 그대로 복원(대화 제목·메시지 수도 원복).
+  - 전송 중 앱이 꺼진 경우를 위해 `cpaStudy.draftInflight.v1` 마커로 중복 복원을 방지.
+  - **보낸 사진 보존**: 대화 사진을 IndexedDB `sentImages`(키=메시지 id)에도 백업. `localStorage` 한도(`QuotaExceededError`)로 사진이 비워질 때 오래된 대화 → 지난 사진 → 최신 사진 순으로 안전하게 비우고, 리로드 때 IDB에서 되살린다(대화 자체를 조용히 날리지 않음).
+- **풀이 깊이 복구(v1.2.6)**: v1.2.5 초간결 프롬프트로 답변이 1/3(2,969→882자) 토막나 “풀이가 부실해” 지적 → `detail.calc`·`detail.audit`을 **과외 선생님급 친절·상세 설명**으로 교체(각 단계 이유·공식·대입·중간계산, 함정, 검산, 맨 마지막 `## 🎯 정답/결론`). `concise`는 짧은 요약용 유지. APIMaster `gpt-6.2-sol·high` 전환사채 희석EPS 실측 **2,820자·28.9초·정답 872.73/813.33·검산 포함**.
+- **UI 마감(v1.2.6)**: 입력창 placeholder `문제 사진 또는 질문 입력`(390px에서 한 줄), 빈 화면 카드 `API 키를 한 번만 저장하면 돼`.
 
 ## 핵심 기능 (v1.2.5)
 - **🎯 정답은 맨 마지막에 생성 → 화면 맨 위 카드로(v1.2.5)**:
