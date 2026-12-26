@@ -34,7 +34,7 @@
 
   // 풀이 모드별 짧은 지시문 (~35토큰) — 사용자 메시지 끝에만 붙여 보낸다
   const MODE_PROMPTS = {
-    grade: '[내 풀이 채점] 위 내 풀이 중 틀린 줄·누락 조건·정답만 짚어줘.',
+    grade: '위 내 풀이에서 어디 줄부터 틀렸는지, 빠뜨린 조건이 뭔지만 짚어주고, 올바른 풀이와 검산 뒤 맨 마지막에 ## 🎯 정답으로 마무리해줘.',
     hint: '[힌트만] 정답·최종 숫자 빼고 첫 줄 식과 핵심 조건만 힌트로 줘.',
   };
   const MODE_LABEL = { grade: '🎯 내 풀이 채점', hint: '💡 힌트만' };
@@ -131,21 +131,10 @@
   // 과목×스타일별 시스템 프롬프트 — 상세 모드는 단계별 공식·대입·중간계산과 표·함정까지 요구한다
   const SYSTEM_PROMPTS = {
     detail: {
-      // v1.2.5: 정답을 먼저 찍지 않고 끝까지 계산·논리를 전개한 뒤 맨 마지막에 정답/결론을 쓰게 한다.
-      // (화면에서는 렌더링 단계에서 정답 카드를 맨 위로 끌어올려 사용자는 정답을 먼저 본다)
-      calc: '너는 CPA 2차 계산 문제 풀이 조수야. 한국어로 답하고 수식은 $...$ LaTeX로 써. 정답을 먼저 찍지 말고, 문제 조건을 끝까지 따져 계산을 완성한 뒤 맨 마지막에 정답을 써. 핵심만 짧게 줄이지 말고, 과외 선생님처럼 이해하기 쉽게 충분히 자세하고 친절하게 설명해. 아래 마크다운 구조를 순서대로 지켜.\n' +
-        '## 📋 문제 조건 정리\n주어진 수치·가정·요구사항을 항목이나 표로 정리하고, 구해야 하는 것을 한 줄로 밝혀.\n' +
-        '## 🧮 풀이 흐름 (단계별)\n단계마다 ① 공식·근거 ② 대입한 숫자 ③ 중간 계산 결과를 빠짐없이 쓴다. 계산을 건너뛰지 말고, 왜 그 연산을 하는지 한 줄씩 덧붙여.\n' +
-        '## ✅ 검산\n다른 방법이나 역산·재계산으로 1회 검증해서 같은 답이 나오는지 보여줘.\n' +
-        '## 📒 분개 / 요약 표\n분개가 필요한 문제는 차변·대변을 마크다운 표로, 아니면 계산 요약 표로 정리해.\n' +
-        '## ⚠️ 조건·함정 포인트\n틀리기 쉬운 조건과 왜 틀리기 쉬운지 이유를 항목으로 짚어줘. 문제에 없는 내용은 지어내지 마.\n' +
-        '## 🎯 정답\n맨 마지막에 최종 답(금액·비율·판단)을 한 줄로, 그 아래 계산 결과를 한 줄로 요약해.',
-      audit: '너는 CPA 2차 회계감사 풀이 조수야. 한국어로 답해. 결론을 먼저 찍지 말고, 사례 사실관계를 기준서에 하나씩 대입해 논리를 끝까지 전개한 뒤 맨 마지막에 결론을 써. 핵심만 짧게 줄이지 말고, 과외 선생님처럼 이해하기 쉽게 충분히 자세하고 친절하게 설명해. 아래 마크다운 구조를 순서대로 지켜.\n' +
-        '## 📋 핵심 쟁점 정리\n사례의 사실관계와 무엇을 판단해야 하는지(의견·O/X·핵심 쟁점)를 항목으로 정리해.\n' +
-        '## 📖 기준서 요구사항 근거\n관련 회계감사기준서의 요구사항을 정확히 인용해. 기준서 번호·문단은 확실한 것만 쓰고, 확실하지 않으면 번호 없이 요구사항 내용만 써.\n' +
-        '## 🔍 사실관계 대입 · 적용 논리 (단계별)\n사례 사실을 기준서 요구사항에 하나씩 대입해 결론까지 논리를 이어가. 각 단계에서 어느 기준서 요구사항이 적용되는지 밝혀.\n' +
-        '## ⚠️ 반대 결론이 나오는 예외\n반대 결론이 나오는 예외나 자주 놓치는 포인트를 이유와 함께 짚어줘.\n' +
-        '## 🎯 결론\n맨 마지막에 최종 의견·O/X·핵심 답을 한 줄로, 그 아래 근거를 한 줄로 요약해.',
+      // v1.2.5: 초간결 프롬프트 — 고정 4단 마크다운/표를 강제하지 않고 자연스럽게 자세히 풀게 한다.
+      // 맨 마지막 ## 🎯 정답/결론 섹션만 요구하고, 화면에서는 렌더링 단계에서 그 카드를 맨 위로 끌어올린다.
+      calc: '단계별로 꼼꼼히 풀고 검산한 뒤, 맨 마지막에 ## 🎯 정답 섹션으로 최종 답을 알려줘. 한국어로 이해하기 쉽게 설명하고 수식은 $...$ LaTeX로 써. 문제에 없는 조건은 지어내지 마.',
+      audit: '관련 기준서 근거를 들어 O/X(또는 결론)와 이유를 이해하기 쉽게 설명하고, 헷갈리는 예외가 있으면 짚어준 뒤 맨 마지막에 ## 🎯 결론 섹션으로 정리해줘. 확실하지 않은 기준서 번호·문단은 지어내지 마.',
       free: '',
     },
     concise: {
@@ -177,6 +166,7 @@
       noUsageModels: [],
       noSearchModels: [],   // web_search_options를 거부한 모델 (자동으로 빼고 보냄)
       webSearch: false,     // 🌐 최신 개정 웹검색 (v1.2.5부터 기본 OFF — 필요할 때만 토글로 켬)
+      weaknessAuto: false,  // ⚠️ 함정 메모 자동 반영 (v1.2.5 기본 OFF — 옵션, 켜면 지난 함정을 프롬프트에 자동 주입)
       theme: 'light',       // 'light' | 'dark' | 'system'
       fontSize: 'normal',   // 'small' | 'normal' | 'large'
       mode: '',             // '' | 'grade' | 'hint'
@@ -213,6 +203,7 @@
   if (settings.mode !== 'grade' && settings.mode !== 'hint') settings.mode = '';
   if (ENHANCE_MODES.indexOf(settings.enhance) === -1) settings.enhance = 'auto';
   if (DETAIL_MODES.indexOf(settings.detail) === -1) settings.detail = 'detail';
+  if (typeof settings.weaknessAuto !== 'boolean') settings.weaknessAuto = false;
 
   function saveSettings() {
     try { localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); } catch (e) { /* ignore */ }
@@ -540,6 +531,7 @@
   const btnWebSearch = el('btnWebSearch');
   const btnWebSearchState = el('btnWebSearchState');
   const setWebSearchBox = el('setWebSearch');
+  const setWeaknessAutoBox = el('setWeaknessAuto');
   const weakModal = el('weakModal');
   const weakBody = el('weakBody');
   const summaryModal = el('summaryModal');
@@ -614,6 +606,7 @@
     });
     renderEffortUI();
     renderSearchUI();
+    renderWeaknessAutoUI();
   }
 
   /* ───────────────────────── 테마 · 글자 크기 ───────────────────────── */
@@ -685,6 +678,15 @@
     }
     if (btnWebSearchState) btnWebSearchState.textContent = on ? 'ON' : 'OFF';
     if (setWebSearchBox) setWebSearchBox.checked = on;
+  }
+  function renderWeaknessAutoUI() {
+    if (setWeaknessAutoBox) setWeaknessAutoBox.checked = !!settings.weaknessAuto;
+  }
+  function setWeaknessAuto(on, silent) {
+    settings.weaknessAuto = !!on;
+    saveSettings();
+    renderWeaknessAutoUI();
+    if (!silent) toast(settings.weaknessAuto ? '⚠️ 함정 메모 자동 반영 켬 · 지난 함정을 프롬프트에 넣어' : '함정 메모 자동 반영 끔 · 질문에만 집중', 1700);
   }
   function setWebSearch(on, silent) {
     settings.webSearch = !!on;
@@ -1263,7 +1265,7 @@
   function renderWeakness() {
     if (!weakBody) return;
     if (!weaknesses.length) {
-      weakBody.innerHTML = '<div class="empty-note">아직 저장된 함정이 없어.<br>답변의 각 단계 아래 <b>“여기 헷갈려”</b>를 누르면 자동으로 저장되고, 다음 질문에 반영돼.</div>';
+      weakBody.innerHTML = '<div class="empty-note">아직 저장된 함정이 없어.<br>답변의 각 단계 아래 <b>“여기 헷갈려”</b>를 누르면 자동으로 저장되고, 설정의 “함정 메모 자동 반영”을 켜면 다음 질문에 반영돼.</div>';
       return;
     }
     weakBody.innerHTML = weaknesses.map(w =>
@@ -2752,7 +2754,9 @@
   }
 
   // 질문과 관련 있는 약점(자주 헷갈리는 함정)을 골라 사용자 메시지에 표시하고 프롬프트에 넘긴다
+  // v1.2.5: "함정 메모 자동 반영" 옵션이 켜졌을 때만 주입한다 (기본 OFF — 질문 초점 유지)
   function pickWeaknesses(subject, text) {
+    if (!settings.weaknessAuto) return [];
     try { return relevantWeaknesses(subject, text); } catch (e) { return []; }
   }
 
@@ -3893,7 +3897,7 @@
       if (d.settings && typeof d.settings === 'object') {
         const keepKey = settings.apiKey;
         const inS = d.settings;
-        ['model', 'effort', 'subject', 'subjectAuto', 'webSearch', 'customModels', 'maxTokens', 'effortAll', 'autoModel', 'noEffortModels', 'noUsageModels', 'noSearchModels', 'theme', 'fontSize', 'mode', 'baseUrl', 'enhance', 'detail'].forEach(k => {
+        ['model', 'effort', 'subject', 'subjectAuto', 'webSearch', 'weaknessAuto', 'customModels', 'maxTokens', 'effortAll', 'autoModel', 'noEffortModels', 'noUsageModels', 'noSearchModels', 'theme', 'fontSize', 'mode', 'baseUrl', 'enhance', 'detail'].forEach(k => {
           if (inS[k] !== undefined) settings[k] = inS[k];
         });
         if (inS.apiKey && !keepKey) settings.apiKey = inS.apiKey;
@@ -3903,6 +3907,7 @@
         if (!Array.isArray(settings.noUsageModels)) settings.noUsageModels = [];
         if (!Array.isArray(settings.noSearchModels)) settings.noSearchModels = [];
         if (typeof settings.webSearch !== 'boolean') settings.webSearch = false;
+        if (typeof settings.weaknessAuto !== 'boolean') settings.weaknessAuto = false;
         if (typeof settings.subjectAuto !== 'boolean') settings.subjectAuto = true;
         if (!SUBJECT_LABEL[settings.subject]) settings.subject = 'inter';
         if (settings.theme !== 'dark' && settings.theme !== 'system') settings.theme = 'light';
@@ -4350,6 +4355,7 @@
     // 🌐 최신 개정 웹검색 토글 (상단 과목바 옆 + 설정 스위치)
     if (btnWebSearch) btnWebSearch.addEventListener('click', toggleWebSearch);
     if (setWebSearchBox) setWebSearchBox.addEventListener('change', () => setWebSearch(setWebSearchBox.checked));
+    if (setWeaknessAutoBox) setWeaknessAutoBox.addEventListener('change', () => setWeaknessAuto(setWeaknessAutoBox.checked));
     el('btnTest').addEventListener('click', testConnection);
     el('btnAddModel').addEventListener('click', addCustomModel);
     setCustomModel.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomModel(); } });
@@ -4528,6 +4534,7 @@
     renderDisplaySettings();
     renderCostUI();
     renderSearchUI();
+    renderWeaknessAutoUI();
     updateToolBadges();
     closeLiveCamera();
     if (chats.length) scrollBottom(true);
