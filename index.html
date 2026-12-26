@@ -29,7 +29,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
-<link rel="stylesheet" href="./styles.css?v=1.2.4">
+<link rel="stylesheet" href="./styles.css?v=1.2.5">
 </head>
 <body>
 <div class="app" id="app">
@@ -59,8 +59,8 @@
       <button class="seg-btn" data-subject="audit" role="tab">회계감사</button>
       <button class="seg-btn" data-subject="free" role="tab">자유</button>
     </div>
-    <button class="ws-pill on" id="btnWebSearch" type="button" aria-pressed="true" title="🌐 최신 개정 웹검색 켜짐 — 누르면 끄기" aria-label="최신 개정 웹검색 끄기">
-      <span class="ws-ico" aria-hidden="true">🌐</span><span class="ws-state" id="btnWebSearchState" aria-hidden="true">ON</span>
+    <button class="ws-pill off" id="btnWebSearch" type="button" aria-pressed="false" title="🌐 최신 개정 웹검색 꺼짐 — 누르면 켜기" aria-label="최신 개정 웹검색 켜기">
+      <span class="ws-ico" aria-hidden="true">🌐</span><span class="ws-state" id="btnWebSearchState" aria-hidden="true">OFF</span>
     </button>
   </section>
 
@@ -84,7 +84,7 @@
           <b>회계감사</b><span>독립성 위협과 대응</span>
         </button>
       </div>
-      <p class="welcome-foot">사진은 보내기 전에 긴 변 2048px로 자동 선명화·압축되고, 최대 4장(문제·내 풀이·해답)까지 붙일 수 있어.<br>상단 <b>🌐</b> 버튼을 켜면 최신 개정을 검색해 답변 아래에 출처 링크를 붙여줘.</p>
+      <p class="welcome-foot">사진은 보내기 전에 긴 변 2048px로 자동 선명화·압축되고, 최대 4장(문제·내 풀이·해답)까지 붙일 수 있어.<br>정답 카드는 맨 위에 먼저, 자세한 풀이는 그 아래에 보여줘. 상단 <b>🌐</b> 버튼을 켜면 최신 개정을 검색해 답변 아래에 출처 링크를 붙여줘.</p>
     </section>
     <div class="messages" id="messages"></div>
   </main>
@@ -232,7 +232,7 @@
       <div class="field row-field">
         <div>
           <b>🌐 최신 개정 웹검색</b>
-          <p class="hint">답하기 전에 웹을 검색해 K-IFRS(중급회계)·회계감사기준서 최신 개정과 시행일을 반영하고, 답변 아래에 출처 링크를 붙여요. 상단 🌐 버튼으로도 켜고 끌 수 있어요.<br>웹검색 시 검색 결과가 입력 토큰으로 들어가 한 번에 ≈ $0.001~0.002 더 들어요(gpt-6.2-sol 기준).</p>
+          <p class="hint">필요할 때만 켜는 토글이에요. 기본은 꺼짐(더 빠르고 정확한 계산 풀이). 켜면 답하기 전에 웹을 검색해 K-IFRS(중급회계)·회계감사기준서 최신 개정과 시행일을 반영하고, 답변 아래에 출처 링크를 붙여요. 상단 🌐 버튼으로도 켜고 끌 수 있어요.<br>웹검색 시 검색 결과가 입력 토큰으로 들어 한 번에 ≈ $0.001~0.002 더 들어요(gpt-6.2-sol 기준).</p>
         </div>
         <label class="switch"><input type="checkbox" id="setWebSearch"><span></span></label>
       </div>
@@ -319,7 +319,7 @@
       </div>
 
       <p class="about">
-        CPA 풀이 v1.2.4 · 최근 16개 메시지까지 문맥으로 보내.<br>
+        CPA 풀이 v1.2.5 · 최근 16개 메시지까지 문맥으로 보내.<br>
         예상 비용은 APIMaster 최저 공개 단가(2026-12-25 기준)로 계산한 추정치야. 캐시 토큰은 입력가 10%로 계산.
       </p>
     </div>
@@ -499,7 +499,7 @@
 
 <script defer src="https://cdn.jsdelivr.net/npm/marked@18.4.4/lib/marked.umd.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
-<script defer src="./data.js?v=1.2.4"></script>
-<script defer src="./app.js?v=1.2.4"></script>
+<script defer src="./data.js?v=1.2.5"></script>
+<script defer src="./app.js?v=1.2.5"></script>
 </body>
 </html>

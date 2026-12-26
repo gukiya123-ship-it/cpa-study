@@ -6,7 +6,7 @@
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.2.4';
+  const APP_VERSION = '1.2.5';
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
@@ -14,6 +14,7 @@
   const LS_USAGE = 'cpaStudy.usage.v1';
   const LS_WEAKNESS = 'cpaStudy.weakness.v1';   // 자주 헷갈리는 함정 (v1.2.4)
   const LS_SUMMARY = 'cpaStudy.summary.v1';     // 내 요약집 — 핵심 공식·기준서 북마크 (v1.2.4)
+  const LS_MIG_WEBSEARCH_OFF = 'cpaStudy.migrated.v125.webSearchOff'; // v1.2.5: 웹검색 기본 OFF 1회 이전 플래그
   const DEFAULT_BASE = 'https://api.openlux.ai/v1';
   const HISTORY_LIMIT = 16;      // 문맥으로 보낼 최근 메시지 수
   const MAX_IMAGES = 4;          // 메시지당 첨부 사진 수 (v1.2.4: 3 → 4장)
@@ -130,16 +131,21 @@
   // 과목×스타일별 시스템 프롬프트 — 상세 모드는 단계별 공식·대입·중간계산과 표·함정까지 요구한다
   const SYSTEM_PROMPTS = {
     detail: {
-      calc: '너는 CPA 2차 계산 문제 풀이 조수야. 한국어로 답하고 수식은 $...$ LaTeX로 써. 아래 마크다운 구조를 지켜 단계별로 자세히 풀어줘.\n' +
-        '## 🎯 정답\n최종 답(금액·비율·판단)을 먼저 한 줄로.\n' +
-        '## 🧮 풀이 흐름 (단계별)\n단계마다 ① 공식 ② 대입한 숫자 ③ 중간 계산 결과를 빠짐없이 쓴다. 계산을 건너뛰지 마.\n' +
+      // v1.2.5: 정답을 먼저 찍지 않고 끝까지 계산·논리를 전개한 뒤 맨 마지막에 정답/결론을 쓰게 한다.
+      // (화면에서는 렌더링 단계에서 정답 카드를 맨 위로 끌어올려 사용자는 정답을 먼저 본다)
+      calc: '너는 CPA 2차 계산 문제 풀이 조수야. 한국어로 답하고 수식은 $...$ LaTeX로 써. 정답을 먼저 찍지 말고, 문제 조건을 끝까지 따져 계산을 완성한 뒤 맨 마지막에 정답을 써. 핵심만 짧게 줄이지 말고, 과외 선생님처럼 이해하기 쉽게 충분히 자세하고 친절하게 설명해. 아래 마크다운 구조를 순서대로 지켜.\n' +
+        '## 📋 문제 조건 정리\n주어진 수치·가정·요구사항을 항목이나 표로 정리하고, 구해야 하는 것을 한 줄로 밝혀.\n' +
+        '## 🧮 풀이 흐름 (단계별)\n단계마다 ① 공식·근거 ② 대입한 숫자 ③ 중간 계산 결과를 빠짐없이 쓴다. 계산을 건너뛰지 말고, 왜 그 연산을 하는지 한 줄씩 덧붙여.\n' +
+        '## ✅ 검산\n다른 방법이나 역산·재계산으로 1회 검증해서 같은 답이 나오는지 보여줘.\n' +
         '## 📒 분개 / 요약 표\n분개가 필요한 문제는 차변·대변을 마크다운 표로, 아니면 계산 요약 표로 정리해.\n' +
-        '## ⚠️ 조건·함정 포인트\n틀리기 쉬운 조건과 왜 틀리기 쉬운지 이유를 항목으로 짚어줘. 문제에 없는 내용은 지어내지 마.',
-      audit: '너는 CPA 2차 회계감사 풀이 조수야. 한국어로 답해. 아래 마크다운 구조를 지켜 단계별로 자세히 풀어줘.\n' +
-        '## 🎯 결론\n의견·O/X·핵심 답을 먼저 한 줄로.\n' +
-        '## 📖 기준서 핵심 근거\n관련 회계감사기준서의 요구사항을 정확히 인용해. 기준서 번호·문단은 확실한 것만 써.\n' +
-        '## 🔍 적용 논리 (단계별)\n사례 사실을 기준서 요구사항에 하나씩 대입해 결론까지 논리를 이어가.\n' +
-        '## ⚠️ 헷갈리는 예외\n반대 결론이 나오는 예외나 자주 놓치는 포인트를 이유와 함께 짚어줘.',
+        '## ⚠️ 조건·함정 포인트\n틀리기 쉬운 조건과 왜 틀리기 쉬운지 이유를 항목으로 짚어줘. 문제에 없는 내용은 지어내지 마.\n' +
+        '## 🎯 정답\n맨 마지막에 최종 답(금액·비율·판단)을 한 줄로, 그 아래 계산 결과를 한 줄로 요약해.',
+      audit: '너는 CPA 2차 회계감사 풀이 조수야. 한국어로 답해. 결론을 먼저 찍지 말고, 사례 사실관계를 기준서에 하나씩 대입해 논리를 끝까지 전개한 뒤 맨 마지막에 결론을 써. 핵심만 짧게 줄이지 말고, 과외 선생님처럼 이해하기 쉽게 충분히 자세하고 친절하게 설명해. 아래 마크다운 구조를 순서대로 지켜.\n' +
+        '## 📋 핵심 쟁점 정리\n사례의 사실관계와 무엇을 판단해야 하는지(의견·O/X·핵심 쟁점)를 항목으로 정리해.\n' +
+        '## 📖 기준서 요구사항 근거\n관련 회계감사기준서의 요구사항을 정확히 인용해. 기준서 번호·문단은 확실한 것만 쓰고, 확실하지 않으면 번호 없이 요구사항 내용만 써.\n' +
+        '## 🔍 사실관계 대입 · 적용 논리 (단계별)\n사례 사실을 기준서 요구사항에 하나씩 대입해 결론까지 논리를 이어가. 각 단계에서 어느 기준서 요구사항이 적용되는지 밝혀.\n' +
+        '## ⚠️ 반대 결론이 나오는 예외\n반대 결론이 나오는 예외나 자주 놓치는 포인트를 이유와 함께 짚어줘.\n' +
+        '## 🎯 결론\n맨 마지막에 최종 의견·O/X·핵심 답을 한 줄로, 그 아래 근거를 한 줄로 요약해.',
       free: '',
     },
     concise: {
@@ -170,7 +176,7 @@
       noEffortModels: [],
       noUsageModels: [],
       noSearchModels: [],   // web_search_options를 거부한 모델 (자동으로 빼고 보냄)
-      webSearch: true,      // 🌐 최신 개정 웹검색 (v1.2.4 기본 ON)
+      webSearch: false,     // 🌐 최신 개정 웹검색 (v1.2.5부터 기본 OFF — 필요할 때만 토글로 켬)
       theme: 'light',       // 'light' | 'dark' | 'system'
       fontSize: 'normal',   // 'small' | 'normal' | 'large'
       mode: '',             // '' | 'grade' | 'hint'
@@ -190,7 +196,16 @@
   if (!Array.isArray(settings.noEffortModels)) settings.noEffortModels = [];
   if (!Array.isArray(settings.noUsageModels)) settings.noUsageModels = [];
   if (!Array.isArray(settings.noSearchModels)) settings.noSearchModels = [];
-  if (typeof settings.webSearch !== 'boolean') settings.webSearch = true;
+  // v1.2.5: 웹검색 기본값을 OFF로 전환. v1.2.4에서 기본 ON으로 저장된 설정도 1회만 내린다.
+  // 이 플래그가 찍힌 뒤에는 사용자가 토글로 다시 켜면 그대로 존중한다.
+  let webSearchMigrated = false;
+  try { webSearchMigrated = localStorage.getItem(LS_MIG_WEBSEARCH_OFF) === '1'; } catch (e) { webSearchMigrated = false; }
+  if (!webSearchMigrated) {
+    settings.webSearch = false;
+    saveSettings();
+    try { localStorage.setItem(LS_MIG_WEBSEARCH_OFF, '1'); } catch (e) { /* ignore */ }
+  }
+  if (typeof settings.webSearch !== 'boolean') settings.webSearch = false;
   if (settings.theme !== 'dark' && settings.theme !== 'system') settings.theme = 'light';
   if (['small', 'normal', 'large'].indexOf(settings.fontSize) === -1) settings.fontSize = 'normal';
   if (!SUBJECT_LABEL[settings.subject]) settings.subject = 'inter';
@@ -574,7 +589,9 @@
     if (EXTRA_PRICES[model]) return EXTRA_PRICES[model];
     return null;
   }
-  function isReasoningModel(id) { return /^(gpt-5|gpt-6|o\d)/i.test(String(id || '')); }
+  // v1.2.5: Claude 계열(claude-sonnet-5-6·claude-opus-5-6 등)도 reasoning_effort를 보내 본다.
+  // APIMaster가 거부하면 fetchWithRetry가 reasoning_effort를 빼고 noEffortModels에 기록해 자동 폴백한다.
+  function isReasoningModel(id) { return /^(gpt-5|gpt-6|o\d|claude)/i.test(String(id || '')); }
 
   function renderChips() {
     modelChips.innerHTML = allModels().map(m =>
@@ -975,11 +992,20 @@
     });
   }
 
-  // 🎯 정답/결론 섹션을 연한 파스텔 강조 카드로 감싼다
+  // 🎯 정답/결론 섹션을 연한 파스텔 강조 카드로 감싸고, 카드를 말풍선 맨 위로 끌어올린다 (v1.2.5)
+  // AI는 정답을 맨 마지막에 쓰지만(정확도↑), 화면에서는 정답 카드를 먼저 보여주고 아래로 자세한 풀이를 읽게 한다.
+  // 복사·내보내기·저장은 원문(m.content)을 그대로 쓰므로 순서는 조건→풀이→…→정답 그대로다.
+  function isAnswerHeading(txt) {
+    const t = String(txt || '').trim();
+    if (/🎯/.test(t)) return true;
+    // "⚠️ 반대 결론이 나오는 예외" 같은 소제목은 결론 카드로 오인하지 않는다
+    const plain = t.replace(/[^\uAC00-\uD7A3A-Za-z0-9]/g, '');
+    return /^(최종)?(정답|결론)(과|및|요약)?$/.test(plain);
+  }
   function wrapAnswerCards(root) {
     Array.from(root.querySelectorAll('h2')).forEach(h => {
       const txt = h.textContent || '';
-      if (!/(🎯|정답|결론)/.test(txt)) return;
+      if (!isAnswerHeading(txt)) return;
       const parent = h.parentNode;
       if (!parent || (h.classList && h.classList.contains('answer-head'))) return;
       const nodes = [];
@@ -992,6 +1018,16 @@
       parent.insertBefore(card, h);
       card.appendChild(h);
       nodes.forEach(x => card.appendChild(x));
+      // 맨 위로 끌어올림 — 스트리밍 중에도 정답 섹션이 나타나는 순간 같은 카드가 위로 올라간다(중복 없음)
+      if (root.firstChild !== card) root.insertBefore(card, root.firstChild);
+      card.classList.add('answer-top');
+      // 아래에 풀이가 더 있을 때만 “자세한 풀이는 아래” 안내를 붙인다
+      if (card.nextElementSibling) {
+        const jump = document.createElement('div');
+        jump.className = 'answer-jump';
+        jump.textContent = '↓ 자세한 풀이는 아래에';
+        card.appendChild(jump);
+      }
     });
   }
 
@@ -1040,7 +1076,8 @@
   /* ───────────────────────── 단계별 이해 체크 · 약점 · 요약집 (v1.2.4) ───────────────────────── */
   // md 안의 ##/### 블록과 각 블록의 마지막 요소를 찾는다 (블록 끝에 버튼을 붙이기 위해)
   function collectStepBlocks(md) {
-    const heads = Array.from(md.querySelectorAll('h2, h3')).filter(h => !h.closest('.verify-box'));
+    // 맨 위로 끌어올린 정답/결론 카드는 "이해 체크" 단계가 아니므로 제외한다 (v1.2.5)
+    const heads = Array.from(md.querySelectorAll('h2, h3')).filter(h => !h.closest('.verify-box') && !h.closest('.answer-card'));
     const out = [];
     heads.forEach((h, idx) => {
       const lvl = h.tagName === 'H2' ? 2 : 3;
@@ -1508,7 +1545,7 @@
           m.images.forEach((url, i) => {
             const label = imageLabelOf(m, i);
             parts.push({ type: 'text', text: '[' + (label || ('사진 ' + (i + 1))) + ' 사진]' });
-            parts.push({ type: 'image_url', image_url: { url: url } });
+            parts.push({ type: 'image_url', image_url: { url: url, detail: 'high' } });
           });
           msgs.push({ role: 'user', content: parts });
         } else {
@@ -3865,7 +3902,7 @@
         if (!Array.isArray(settings.noEffortModels)) settings.noEffortModels = [];
         if (!Array.isArray(settings.noUsageModels)) settings.noUsageModels = [];
         if (!Array.isArray(settings.noSearchModels)) settings.noSearchModels = [];
-        if (typeof settings.webSearch !== 'boolean') settings.webSearch = true;
+        if (typeof settings.webSearch !== 'boolean') settings.webSearch = false;
         if (typeof settings.subjectAuto !== 'boolean') settings.subjectAuto = true;
         if (!SUBJECT_LABEL[settings.subject]) settings.subject = 'inter';
         if (settings.theme !== 'dark' && settings.theme !== 'system') settings.theme = 'light';

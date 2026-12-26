@@ -626,6 +626,9 @@ button { cursor: pointer; }
 }
 .md .answer-card .answer-head::before { display: none; content: none; }
 .md .answer-card > p { margin: 5px 0; font-size: 1.05em; font-weight: 650; line-height: 1.68; color: var(--answer-ink); }
+/* v1.2.5: 맨 위로 끌어올린 정답 카드 — 위 여백 없이 바로 붙고, 아래로 자세한 풀이가 이어진다는 안내 */
+.md .answer-card.answer-top { margin-top: 0; margin-bottom: 16px; }
+.md .answer-card .answer-jump { margin-top: 7px; text-align: right; font-size: .78em; font-weight: 700; letter-spacing: -.005em; color: var(--answer-label); opacity: .78; }
 .md .answer-card > p:last-child { margin-bottom: 0; }
 .md .answer-card strong { color: var(--answer-ink); font-weight: 800; }
 .md .answer-card .katex { color: var(--answer-ink); }
@@ -1620,6 +1623,7 @@ button { cursor: pointer; }
   .md .katex-display > .katex { max-width: 100%; }
   .md h2 { margin: 20px 0 9px; padding: 6px 10px 6px 11px; }
   .md .answer-card { padding: 11px 11px 12px; }
+  .md .answer-card .answer-jump { font-size: .76em; }
   .seg-btn { font-size: 12px; padding: 5px 2px; }
 }
 @media (max-width: 680px) {
