@@ -1,4 +1,4 @@
-/* CPA 풀이 v1.3.2 — GPT 앱 스타일 (검정 배경 · 흰 글씨) */
+/* CPA 풀이 v1.3.3 — GPT 앱 스타일 (검정 배경 · 흰 글씨) */
 :root {
   --bg: #000000;
   --surface: #212121;
@@ -482,6 +482,34 @@ html[data-theme="light"] .chat-item-more:active { background: rgba(0, 0, 0, .07)
 .mem-item .mem-btns { display: flex; gap: 6px; justify-content: flex-end; }
 .mem-item .mem-btns .btn { padding: 5px 10px; font-size: 12.5px; border-radius: 8px; }
 .mem-item.editing .mem-edit-input { width: 100%; border: 1px solid var(--line-2); border-radius: 10px; background: var(--bg); color: var(--text); padding: 9px 10px; font-size: 14px; outline: none; }
+/* ── 임시 채팅 · 사진 자르기 ── */
+.temp-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 0 4px 8px; padding: 7px 12px; border-radius: 12px;
+  background: var(--surface); border: 1px dashed var(--line-2); font-size: 12.5px; color: var(--text-2);
+}
+.temp-row { padding: 8px 2px 10px; font-size: 14px; border-bottom: 1px solid rgba(255, 255, 255, .09); margin-bottom: 2px; }
+html[data-theme="light"] .temp-row { border-bottom-color: rgba(0, 0, 0, .09); }
+.temp-row small { color: var(--muted); font-size: 11.5px; margin-left: 4px; }
+.crop-modal {
+  position: fixed; inset: 0; z-index: 80; background: #000; color: #ececec;
+  display: flex; flex-direction: column; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.crop-top { display: flex; gap: 8px; padding: calc(10px + var(--safe-t)) 12px 10px; flex: 0 0 auto; }
+.crop-top .btn { flex: 1 1 0; padding: 9px 10px; font-size: 13.5px; }
+.crop-stage { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 8px 12px; }
+.crop-view { position: relative; display: inline-block; line-height: 0; max-width: 100%; max-height: 100%; }
+.crop-view canvas { display: block; max-width: 100%; max-height: calc(100dvh - 210px); width: auto; height: auto; margin: 0 auto; }
+.crop-box { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .58); touch-action: none; cursor: move; }
+.crop-box i { position: absolute; width: 22px; height: 22px; border-radius: 50%; background: #fff; border: 2px solid #000; touch-action: none; }
+.crop-box i[data-h="nw"] { left: -11px; top: -11px; }
+.crop-box i[data-h="ne"] { right: -11px; top: -11px; }
+.crop-box i[data-h="sw"] { left: -11px; bottom: -11px; }
+.crop-box i[data-h="se"] { right: -11px; bottom: -11px; }
+.crop-bottom { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px calc(14px + var(--safe-b)); }
+.crop-hint { font-size: 13px; color: #9a9a9a; }
+.crop-bottom .send-btn { width: 46px; height: 46px; }
+
 /* 메모리 관리는 설정 시트 위에 겹쳐 열린다 */
 #memorySheet { z-index: 55; }
 

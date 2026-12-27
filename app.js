@@ -1,4 +1,4 @@
-/* CPA 풀이 v1.3.2 — GPT 앱 스타일 초경량 AI 채팅 PWA
+/* CPA 풀이 v1.3.3 — GPT 앱 스타일 초경량 AI 채팅 PWA
  * - API 키는 이 브라우저의 localStorage에만 저장한다 (코드·저장소에 하드코딩 없음).
  * - OpenAI 호환 POST {baseUrl}/chat/completions · 스트리밍 SSE + 비스트리밍 폴백.
  * - 기본은 시스템 프롬프트 없이(쌩) 질문·사진을 그대로 보낸다. 프로젝트 지침·참고 파일을 직접 넣었을 때만 system 포함.
@@ -7,7 +7,7 @@
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.3.2';
+  const APP_VERSION = '1.3.3';
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
@@ -49,6 +49,152 @@
     'gpt-6.3-astra': [0.4172, 2.0860], // USD / 1M 토큰 (입력, 출력) — 공개 단가
     'gpt-6.2-sol': [0.1073, 0.5366],
   };
+  // 계산 검산 도구: 입력 토큰을 부풀리지 않는 최소 영문 스키마 (짧은 설명·1개 인자)
+  const CALC_TOOL = [{
+    type: 'function',
+    function: {
+      name: 'calc',
+      description: 'Evaluate math expression',
+      parameters: { type: 'object', properties: { expr: { type: 'string' } }, required: ['expr'] },
+    },
+  }];
+  const MAX_TOOL_ROUNDS = 4;
+
+  // 브라우저 안에서 바로 도는 안전한 수식 평가기 (eval 없음) — 사칙연산·괄호·거듭제곱·함수·재무 헬퍼
+  function calcEval(input) {
+    const s = String(input == null ? '' : input).slice(0, 2000);
+    let i = 0;
+    const n = s.length;
+    const ws = () => { while (i < n && /\s/.test(s[i])) i++; };
+    function parseExpr() {
+      let v = parseTerm();
+      while (true) {
+        ws();
+        const ch = s[i];
+        if (ch === '+') { i++; v += parseTerm(); }
+        else if (ch === '-') { i++; v -= parseTerm(); }
+        else break;
+      }
+      return v;
+    }
+    function parseTerm() {
+      let v = parseUnary();
+      while (true) {
+        ws();
+        const ch = s[i];
+        if (ch === '*') {
+          if (s[i + 1] === '*') break;
+          i++; v *= parseUnary();
+        } else if (ch === '/') { i++; v /= parseUnary(); }
+        else if (ch === '%') { i++; v %= parseUnary(); }
+        else break;
+      }
+      return v;
+    }
+    function parseUnary() {
+      ws();
+      if (s[i] === '+') { i++; return parseUnary(); }
+      if (s[i] === '-') { i++; return -parseUnary(); }
+      return parsePower();
+    }
+    function parsePower() {
+      const base = parsePrimary();
+      ws();
+      if (s[i] === '^' || (s[i] === '*' && s[i + 1] === '*')) {
+        i += (s[i] === '^' ? 1 : 2);
+        return Math.pow(base, parseUnary());
+      }
+      return base;
+    }
+    function parsePrimary() {
+      ws();
+      if (s[i] === '(') {
+        i++;
+        const v = parseExpr();
+        ws();
+        if (s[i] !== ')') throw new Error('괄호가 안 맞아');
+        i++;
+        return v;
+      }
+      const numMatch = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(s.slice(i));
+      if (numMatch) { i += numMatch[0].length; return parseFloat(numMatch[0]); }
+      const idMatch = /^[A-Za-z_][A-Za-z0-9_]*/.exec(s.slice(i));
+      if (idMatch) {
+        const name = idMatch[0].toLowerCase();
+        i += idMatch[0].length;
+        ws();
+        if (s[i] === '(') {
+          i++;
+          const args = [];
+          ws();
+          if (s[i] === ')') { i++; } else {
+            while (true) {
+              args.push(parseExpr());
+              ws();
+              if (s[i] === ',') { i++; continue; }
+              if (s[i] === ')') { i++; break; }
+              throw new Error('인자 구분이 잘못됐어');
+            }
+          }
+          return callFn(name, args);
+        }
+        if (name === 'pi') return Math.PI;
+        if (name === 'e') return Math.E;
+        throw new Error('모르는 이름: ' + name);
+      }
+      throw new Error('식을 읽지 못했어: ' + s.slice(i, i + 12));
+    }
+    function calcIrr(cfs) {
+      const f = (r) => cfs.reduce((v, c, k) => v + c / Math.pow(1 + r, k), 0);
+      let lo = -0.9999, hi = 10;
+      let flo = f(lo);
+      const fhi = f(hi);
+      if (!isFinite(flo) || flo * fhi > 0) throw new Error('IRR 해를 찾지 못했어');
+      for (let it = 0; it < 200; it++) {
+        const mid = (lo + hi) / 2;
+        const fm = f(mid);
+        if (!isFinite(fm)) { hi = mid; continue; }
+        if (Math.abs(fm) < 1e-10) return mid;
+        if (flo * fm < 0) hi = mid; else { lo = mid; flo = fm; }
+      }
+      return (lo + hi) / 2;
+    }
+    function callFn(name, a) {
+      const r = a[0];
+      switch (name) {
+        case 'sqrt': return Math.sqrt(r);
+        case 'ln': return Math.log(r);
+        case 'log': case 'log10': return Math.log10(r);
+        case 'exp': return Math.exp(r);
+        case 'pow': return Math.pow(a[0], a[1]);
+        case 'abs': return Math.abs(r);
+        case 'round': { const d = a.length > 1 ? a[1] : 0; const f = Math.pow(10, d); return Math.round(r * f) / f; }
+        case 'floor': return Math.floor(r);
+        case 'ceil': return Math.ceil(r);
+        case 'min': return Math.min.apply(null, a);
+        case 'max': return Math.max.apply(null, a);
+        case 'sum': return a.reduce((x, y) => x + y, 0);
+        case 'avg': case 'mean': return a.reduce((x, y) => x + y, 0) / a.length;
+        case 'sin': return Math.sin(r);
+        case 'cos': return Math.cos(r);
+        case 'tan': return Math.tan(r);
+        case 'npv': { const rate = a[0]; let v = 0; for (let k = 1; k < a.length; k++) v += a[k] / Math.pow(1 + rate, k - 1); return v; }
+        case 'pv': return a[0] / Math.pow(1 + a[1], a[2]);
+        case 'fv': return a[0] * Math.pow(1 + a[1], a[2]);
+        case 'irr': return calcIrr(a);
+        default: throw new Error('모르는 함수: ' + name);
+      }
+    }
+    const v = parseExpr();
+    ws();
+    if (i < n) throw new Error('뒤에 남은 글자가 있어: ' + s.slice(i, i + 12));
+    if (typeof v !== 'number' || !isFinite(v)) throw new Error('결과가 숫자가 아니야');
+    return v;
+  }
+  function fmtCalc(v) {
+    const x = Number(v.toPrecision(12));
+    return String(x);
+  }
 
   /* ───────────────────────── 유틸 ───────────────────────── */
   function el(id) { return document.getElementById(id); }
@@ -132,6 +278,8 @@
       memoryRef: true,     // 저장된 메모리 참조 (메모리 0개면 아무것도 보내지 않음)
       historyRef: false,   // 채팅 기록 참조 (기본 OFF → 기본은 쌩 전송 유지)
       autoMemory: true,    // 기억해 줘: · 메모리: 명령 자동 저장
+      customInstructions: '', // 맞춤형 지침 (비우면 system 없음)
+      calcTool: false,     // 계산 검산 도구(calc) ON/OFF — 기본 OFF(쌩 전송)
     };
   }
   function loadSettings() {
@@ -147,6 +295,8 @@
   if (typeof settings.memoryRef !== 'boolean') settings.memoryRef = true;
   if (typeof settings.historyRef !== 'boolean') settings.historyRef = false;
   if (typeof settings.autoMemory !== 'boolean') settings.autoMemory = true;
+  if (typeof settings.customInstructions !== 'string') settings.customInstructions = '';
+  if (typeof settings.calcTool !== 'boolean') settings.calcTool = false;
 
   // v1.3.0 1회 이전: 기본 테마 검정(다크) · 기본 모델 gpt-6.3-astra · 추론 light · APIMaster 주소
   let migrated = false;
@@ -242,7 +392,9 @@
   const imgSaved = new Set();
   let quotaWarned = false;
   function saveChats() {
+    // 임시 채팅(temp)은 저장하지 않는다 (대화 목록·localStorage·IndexedDB 사진 모두)
     for (const c of chats) {
+      if (c.temp) continue;
       for (const m of c.messages) {
         if (Array.isArray(m.images) && m.images.length) {
           m.imgCount = m.images.length;
@@ -253,8 +405,9 @@
         }
       }
     }
+    const persist = chats.filter(c => !c.temp);
     try {
-      localStorage.setItem(LS_CHATS, JSON.stringify(chats, (k, v) => (k === 'images' ? undefined : v)));
+      localStorage.setItem(LS_CHATS, JSON.stringify(persist, (k, v) => (k === 'images' ? undefined : v)));
     } catch (e) {
       if (!quotaWarned && e && (e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014)) {
         quotaWarned = true;
@@ -277,11 +430,18 @@
   function ensureChat() {
     let c = getCurrentChat();
     if (!c) {
-      const pid = pendingProjectId && getProject(pendingProjectId) ? pendingProjectId : null;
-      c = { id: uid(), title: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [], projectId: pid, pinned: false };
-      chats.push(c);
-      currentId = c.id;
-      try { localStorage.setItem(LS_CURRENT, c.id); } catch (e) { /* ignore */ }
+      if (tempMode) {
+        c = { id: uid(), title: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [], projectId: null, pinned: false, temp: true };
+        chats.push(c);
+        currentId = c.id;
+        try { localStorage.removeItem(LS_CURRENT); } catch (e) { /* ignore */ }
+      } else {
+        const pid = pendingProjectId && getProject(pendingProjectId) ? pendingProjectId : null;
+        c = { id: uid(), title: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [], projectId: pid, pinned: false };
+        chats.push(c);
+        currentId = c.id;
+        try { localStorage.setItem(LS_CURRENT, c.id); } catch (e) { /* ignore */ }
+      }
     }
     return c;
   }
@@ -720,6 +880,16 @@
     }
     return { prompt, cached, completion, reasoning, total, cost };
   }
+  function addUsage(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    const cost = (a.cost != null && b.cost != null) ? (a.cost + b.cost) : (a.cost != null ? a.cost : b.cost);
+    return {
+      prompt: num(a.prompt) + num(b.prompt), cached: num(a.cached) + num(b.cached),
+      completion: num(a.completion) + num(b.completion), reasoning: num(a.reasoning) + num(b.reasoning),
+      total: num(a.total) + num(b.total), cost: cost,
+    };
+  }
   function mergeBilling(acc, b) {
     if (!b || typeof b !== 'object') return acc;
     if (!acc) {
@@ -799,9 +969,15 @@
   // 아무것도 없으면 null → system 메시지 없이 쌩 전송.
   async function buildSystemContext(chat) {
     const parts = [];
-    const proj = await buildProjectSystem(chat);
-    if (proj) parts.push(proj);
-    if (settings.memoryRef && memories.length) {
+    // 전역 맞춤형 지침 (비었으면 아무것도 안 넣음)
+    const ci = String(settings.customInstructions || '').trim();
+    if (ci) parts.push(ci);
+    let proj = null;
+    if (!chat.temp) {
+      proj = await buildProjectSystem(chat);
+      if (proj) parts.push(proj);
+    }
+    if (!chat.temp && settings.memoryRef && memories.length) {
       let list = memories;
       // 방금 '기억해 줘: …' 명령 메시지 자체에는 그 메모리를 중복으로 붙이지 않는다
       const lastU = chat.messages.slice().reverse().find(m => m.role === 'user');
@@ -814,8 +990,8 @@
         parts.push('아래는 사용자가 저장해 둔 기억(메모리)이야. 답할 때 참고해.\n' + items.join('\n'));
       }
     }
-    if (settings.historyRef) {
-      const others = sortedChats(chats).filter(c => c.id !== chat.id && c.messages && c.messages.length).slice(0, 6);
+    if (!chat.temp && settings.historyRef) {
+      const others = sortedChats(chats).filter(c => !c.temp && c.id !== chat.id && c.messages && c.messages.length).slice(0, 6);
       if (others.length) {
         const lines = others.map(c => {
           let lastQ = '';
@@ -875,6 +1051,10 @@
             state.effortDropped = true;
           }
           changed = true;
+        } else if (p.tools && /tool|function/.test(lower)) {
+          delete p.tools; delete p.tool_choice; delete p.functions; delete p.function_call;
+          state.toolsDropped = true;
+          changed = true;
         } else if (p.stream_options && (lower.indexOf('stream_options') !== -1 || lower.indexOf('include_usage') !== -1)) {
           delete p.stream_options;
           state.usageDropped = true;
@@ -912,7 +1092,7 @@
     return '오류: ' + m;
   }
 
-  async function readStream(res, asst, onDelta) {
+  async function readStream(res, asst, onDelta, toolAcc) {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
@@ -929,7 +1109,7 @@
         const em = (j.error && j.error.message) || JSON.stringify(j.error);
         throw new ApiError(0, 'STREAM_ERROR: ' + em);
       }
-      if (j && j.usage) asst.usage = makeUsage(j.usage, asst.model);
+      if (j && j.usage) asst._roundUsage = makeUsage(j.usage, asst.model);
       if (j && j.apimaster_billing) asst.billing = mergeBilling(asst.billing, j.apimaster_billing);
       const choice = j && j.choices && j.choices[0];
       if (!choice) return;
@@ -939,6 +1119,19 @@
       if (typeof d.content === 'string') asst.content += d.content;
       else if (Array.isArray(d.content)) {
         for (const part of d.content) if (part && typeof part.text === 'string') asst.content += part.text;
+      }
+      if (toolAcc && Array.isArray(d.tool_calls)) {
+        for (const tc of d.tool_calls) {
+          if (!tc) continue;
+          const idx = (tc.index != null) ? tc.index : toolAcc.list.length;
+          let cur = toolAcc.list[idx];
+          if (!cur) { cur = { id: '', name: '', args: '' }; toolAcc.list[idx] = cur; }
+          if (tc.id) cur.id = tc.id;
+          const fn = tc.function || tc;
+          if (fn.name) cur.name = fn.name;
+          if (typeof fn.arguments === 'string') cur.args += fn.arguments;
+          else if (fn.arguments && typeof fn.arguments === 'object') cur.args += JSON.stringify(fn.arguments);
+        }
       }
       if (choice.finish_reason) asst.finish = choice.finish_reason;
     };
@@ -1035,46 +1228,95 @@
 
     const model = asst.model;
     const url = normalizeBase() + '/chat/completions';
-    const state = {};
-    const wantEffort = asst.effort && asst.effort !== 'none' && settings.noEffortModels.indexOf(model) === -1;
-    const payload = {
-      model: model,
-      messages: buildApiMessages(chat),
-      stream: true,
-      stream_options: { include_usage: true },
-    };
-    if (wantEffort) payload.reasoning_effort = apiEffort(asst.effort);
-
+    const flags = { effortDropped: false, effortFallback: false, toolsDropped: false };
     try {
       const sysMsg = await buildSystemContext(chat);
-      if (sysMsg) payload.messages.unshift({ role: 'system', content: sysMsg });
-      const res = await fetchWithRetry(url, payload, ctrl.signal, model, state);
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (ct.indexOf('json') !== -1) {
-        const data = await res.json();
-        if (data && data.error) throw new ApiError(0, String((data.error && data.error.message) || JSON.stringify(data.error)));
-        const choice = data && data.choices && data.choices[0];
-        const msg = (choice && (choice.message || choice.delta)) || {};
-        if (typeof msg.reasoning_content === 'string') asst.reasoning += msg.reasoning_content;
-        else if (typeof msg.reasoning === 'string') asst.reasoning += msg.reasoning;
-        if (typeof msg.content === 'string') asst.content += msg.content;
-        else if (Array.isArray(msg.content)) asst.content += msg.content.map(p => (p && p.text) || '').join('');
-        asst.finish = (choice && choice.finish_reason) || null;
-        if (data && data.usage) asst.usage = makeUsage(data.usage, model);
-        if (data && data.apimaster_billing) asst.billing = mergeBilling(asst.billing, data.apimaster_billing);
-        if (asst.content || asst.reasoning) commitInFlightSend();
-      } else {
-        await readStream(res, asst, () => {
+      const baseMessages = buildApiMessages(chat);
+      if (sysMsg) baseMessages.unshift({ role: 'system', content: sysMsg });
+      const toolHistory = [];
+      let round = 0;
+      while (true) {
+        const state = {};
+        const we = asst.effort && asst.effort !== 'none' && settings.noEffortModels.indexOf(model) === -1;
+        const payload = {
+          model: model,
+          messages: baseMessages.concat(toolHistory),
+          stream: true,
+          stream_options: { include_usage: true },
+        };
+        if (we) payload.reasoning_effort = apiEffort(asst.effort);
+        const useTools = !!settings.calcTool && round < MAX_TOOL_ROUNDS;
+        if (useTools) { payload.tools = CALC_TOOL; payload.tool_choice = 'auto'; }
+        const res = await fetchWithRetry(url, payload, ctrl.signal, model, state);
+        flags.effortDropped = flags.effortDropped || !!state.effortDropped;
+        flags.effortFallback = flags.effortFallback || !!state.effortFallback;
+        flags.toolsDropped = flags.toolsDropped || !!state.toolsDropped;
+        const toolAcc = { list: [] };
+        asst._roundUsage = null;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (ct.indexOf('json') !== -1) {
+          const data = await res.json();
+          if (data && data.error) throw new ApiError(0, String((data.error && data.error.message) || JSON.stringify(data.error)));
+          const choice = data && data.choices && data.choices[0];
+          const msg = (choice && (choice.message || choice.delta)) || {};
+          if (typeof msg.reasoning_content === 'string') asst.reasoning += msg.reasoning_content;
+          else if (typeof msg.reasoning === 'string') asst.reasoning += msg.reasoning;
+          if (typeof msg.content === 'string') asst.content += msg.content;
+          else if (Array.isArray(msg.content)) asst.content += msg.content.map(p => (p && p.text) || '').join('');
+          if (Array.isArray(msg.tool_calls)) {
+            msg.tool_calls.forEach((tc, idx) => {
+              const fn = tc && (tc.function || tc);
+              toolAcc.list.push({ id: (tc && tc.id) || '', name: (fn && fn.name) || '', args: (typeof (fn && fn.arguments) === 'string') ? fn.arguments : JSON.stringify((fn && fn.arguments) || {}) });
+            });
+          }
+          asst.finish = (choice && choice.finish_reason) || null;
+          if (data && data.usage) asst._roundUsage = makeUsage(data.usage, model);
+          if (data && data.apimaster_billing) asst.billing = mergeBilling(asst.billing, data.apimaster_billing);
           if (asst.content || asst.reasoning) commitInFlightSend();
+        } else {
+          await readStream(res, asst, () => {
+            if (asst.content || asst.reasoning) commitInFlightSend();
+            updateStreamingMessage(chat, asst, false);
+          }, toolAcc);
+          if (asst.content || asst.reasoning) commitInFlightSend();
+        }
+        if (asst._roundUsage) asst.usage = addUsage(asst.usage, asst._roundUsage);
+        asst._roundUsage = null;
+        const tcList = toolAcc.list.filter(c => c && c.name);
+        if (useTools && tcList.length && round < MAX_TOOL_ROUNDS) {
+          round++;
+          asst.toolBusy = true;
+          const calls = tcList.map((c, idx) => ({ id: c.id || ('call_' + Date.now().toString(36) + '_' + idx), name: c.name, args: c.args || '{}' }));
+          toolHistory.push({ role: 'assistant', content: asst.content ? asst.content : null, tool_calls: calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args } })) });
+          for (const c of calls) {
+            let out;
+            if (c.name !== 'calc') out = 'error: unknown tool';
+            else {
+              let expr = '';
+              try { const a = JSON.parse(c.args || '{}'); expr = String((a && (a.expr != null ? a.expr : a.expression)) || ''); } catch (e) { out = 'error: bad arguments json'; }
+              if (out === undefined) {
+                try { const val = calcEval(expr); out = fmtCalc(val); }
+                catch (e) { out = 'error: ' + ((e && e.message) || 'calc failed'); }
+              }
+              if (!asst.toolCalls) asst.toolCalls = [];
+              asst.toolCalls.push({ expr: expr, result: out });
+            }
+            toolHistory.push({ role: 'tool', tool_call_id: c.id, content: String(out) });
+          }
+          asst.content = '';
           updateStreamingMessage(chat, asst, false);
-        });
-        if (asst.content || asst.reasoning) commitInFlightSend();
+          saveChats();
+          continue;
+        }
+        break;
       }
+      asst.toolBusy = false;
       if (!asst.content && !asst.reasoning) throw new ApiError(0, '빈 응답을 받았어');
       // 생각 과정만 오고 본문이 없이 끝난 경우: 그냥 두면 답이 없는 화면이 되니 오류·다시 시도로 표시
       if (!asst.content) { asst.error = '본문 없이 생각 과정만 받고 끝났어. 다시 시도해줘.'; asst.canRetry = true; }
-      if (state.effortDropped) asst.note = '이 모델은 추론 강도 설정을 거부해서 빼고 답했어';
-      else if (state.effortFallback) asst.note = '이 모델이 고른 추론 강도를 거부해서 low로 낮춰서 답했어';
+      if (flags.effortDropped) asst.note = '이 모델은 추론 강도 설정을 거부해서 빼고 답했어';
+      else if (flags.effortFallback) asst.note = '이 모델이 고른 추론 강도를 거부해서 low로 낮춰서 답했어';
+      if (flags.toolsDropped) asst.note = (asst.note ? asst.note + ' · ' : '') + '이 모델은 계산 도구(calc)를 거부해서 빼고 답했어';
     } catch (err) {
       const isAbort = !!(err && err.name === 'AbortError');
       const rb = rollbackInFlightSend(chat, asst, err, isAbort);
@@ -1147,8 +1389,8 @@
     const userMsg = { id: uid(), role: 'user', content: text, ts: Date.now() };
     if (images.length) { userMsg.images = images.slice(); userMsg.imgCount = images.length; }
     if (files.length) userMsg.files = files.slice();
-    // 무료 로컬 규칙: '기억해 줘: …' / '메모리: …' 명령이면 메모리에 자동 저장 (API 호출 없음)
-    if (settings.autoMemory && text) {
+    // 무료 로컬 규칙: '기억해 줘: …' / '메모리: …' 명령이면 메모리에 자동 저장 (API 호출 없음) · 임시 채팅에서는 안 함
+    if (settings.autoMemory && !tempMode && !chat.temp && text) {
       const cmd = extractMemoryCommand(text);
       if (cmd) {
         const mem = addMemory(cmd, 'auto');
@@ -1168,7 +1410,11 @@
     persistPendingNow();
     updateSendBtn();
 
-    const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: settings.model, effort: settings.effort, ts: Date.now(), usage: null, error: null, billing: null };
+    // 프로젝트에 지정한 기본 모델·추론강도가 있으면 그것으로 보낸다
+    const pj = chat.projectId ? getProject(chat.projectId) : null;
+    const mdl = (pj && pj.defaultModel) || settings.model;
+    const eff = (pj && pj.defaultEffort) || settings.effort;
+    const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: mdl, effort: eff, ts: Date.now(), usage: null, error: null, billing: null };
     inFlight = { userMsgId: userMsg.id, asstId: asst.id, chatId: chat.id, text: text, items: items, files: files, committed: false, newChat: !prevChat };
     try { localStorage.setItem(LS_INFLIGHT, JSON.stringify({ userMsgId: userMsg.id, asstId: asst.id, chatId: chat.id, ts: Date.now() })); } catch (e) { /* ignore */ }
     saveDraft(text);
@@ -1199,9 +1445,43 @@
     }
     if (speakingId === msgId) { try { speechSynthesis.cancel(); } catch (e) { /* ignore */ } setSpeaking(null); }
     chat.messages.splice(idx);
-    const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: settings.model, effort: effortOverride || settings.effort, ts: Date.now(), usage: null, error: null, billing: null };
+    const pj = chat.projectId ? getProject(chat.projectId) : null;
+    const mdl = (pj && pj.defaultModel) || settings.model;
+    const eff = effortOverride || (pj && pj.defaultEffort) || settings.effort;
+    const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: mdl, effort: eff, ts: Date.now(), usage: null, error: null, billing: null };
     chat.updatedAt = Date.now();
     startAssistant(chat, asst);
+  }
+
+  // 답변 지점까지의 대화를 새 대화로 복제해서 이어가기
+  function branchFromMessage(msgId) {
+    if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); return; }
+    const src = getCurrentChat();
+    if (!src) return;
+    const idx = src.messages.findIndex(m => m.id === msgId);
+    if (idx < 0 || !src.messages[idx] || src.messages[idx].role !== 'assistant') return;
+    if (src.temp) { toast('임시 채팅은 분기할 수 없어', 1600); return; }
+    const slice = src.messages.slice(0, idx + 1);
+    const cloned = slice.map(m => {
+      const o = Object.assign({}, m);
+      o.id = uid();
+      if (Array.isArray(m.images)) { o.images = m.images.slice(); o.imgCount = m.images.length; }
+      if (Array.isArray(m.files)) o.files = m.files.map(f => Object.assign({}, f));
+      if (o.usage) o.usage = Object.assign({}, o.usage);
+      if (o.billing) o.billing = Object.assign({}, o.billing);
+      return o;
+    });
+    const nc = {
+      id: uid(), title: ((src.title || '새 대화').slice(0, 24) + ' · 분기'), createdAt: Date.now(), updatedAt: Date.now(),
+      messages: cloned, projectId: src.projectId || null, pinned: false,
+    };
+    chats.push(nc);
+    currentId = nc.id;
+    try { localStorage.setItem(LS_CURRENT, nc.id); } catch (e) { /* ignore */ }
+    saveChats();
+    renderAll();
+    scrollBottom(true);
+    toast('이 답변까지 새 대화로 복제했어', 1700);
   }
 
   function retryAssistant(msgId) {
@@ -1301,6 +1581,22 @@
   const swMemoryRef = el('swMemoryRef');
   const swHistoryRef = el('swHistoryRef');
   const swAutoMemory = el('swAutoMemory');
+  const swTempChat = el('swTempChat');
+  const tempBarEl = el('tempBar');
+  const tempExitBtn = el('tempExit');
+  const setInstr = el('setInstr');
+  const projModelSeg = el('projModelSeg');
+  const projEffortSeg = el('projEffortSeg');
+  const cropModal = el('cropModal');
+  const cropCanvas = el('cropCanvas');
+  const cropBox = el('cropBox');
+  const cropRotateBtn = el('cropRotate');
+  const cropResetBtn = el('cropReset');
+  const cropCancelBtn = el('cropCancel');
+  const cropApplyBtn = el('cropApply');
+  const cropSizeEl = el('cropSize');
+  const swCalcTool = el('swCalcTool');
+  const swCalcTool2 = el('swCalcTool2');
 
   const ICON = {
     copy: '<svg class="ico-copy" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg><svg class="ico-check" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>',
@@ -1308,7 +1604,8 @@
     down: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 13V4h3v9h-3z"/><path d="M17 13l-4 6a1.6 1.6 0 0 1-3-1l.8-5H5a1.6 1.6 0 0 1-1.6-1.9l1.1-5.4A2 2 0 0 1 6.5 4H17"/></svg>',
     speak: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>',
     regen: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.4 5.7"/><path d="M20 4v7h-7"/></svg>',
-    share: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 13v6h14v-6"/></svg>'
+    share: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 13v6h14v-6"/></svg>',
+    branch: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="12" r="2"/><path d="M6 7v10M8 5h3a5 5 0 0 1 5 5v0"/></svg>'
   };
 
   function userHTML(m) {
@@ -1343,6 +1640,7 @@
     if (m.content) h += `<button class="act-btn" type="button" data-speak="${esc(m.id)}" title="읽어주기" aria-label="읽어주기">${ICON.speak}</button>`;
     h += `<button class="act-btn" type="button" data-regen="${esc(m.id)}" title="다시 생성 (길게 누르면 high·xhigh)" aria-label="다시 생성">${ICON.regen}</button>`;
     if (m.content) h += `<button class="act-btn" type="button" data-share="${esc(m.id)}" title="공유" aria-label="공유">${ICON.share}</button>`;
+    h += `<button class="act-btn" type="button" data-branch="${esc(m.id)}" title="여기서 분기 (새 대화로 복제)" aria-label="여기서 분기">${ICON.branch}</button>`;
     const meta = metaText(m);
     if (meta) h += `<span class="foot-meta">${esc(meta)}</span>`;
     h += '</div>';
@@ -1359,6 +1657,10 @@
       body += `<div class="md">${renderMarkdown(m.content)}</div>`;
     } else if (isStreaming) {
       body += `<div class="typing"><i></i><i></i><i></i><span>${m.reasoning ? '생각 중…' : ''}</span></div>`;
+    }
+    if (isStreaming && m.toolBusy) body += `<div class="msg-note">계산 도구(calc)로 검산 중…</div>`;
+    if (m.toolCalls && m.toolCalls.length) {
+      body += `<details class="think tool"><summary>계산 검산 ${m.toolCalls.length}회</summary><pre>${esc(m.toolCalls.map(t => t.expr + ' = ' + t.result).join('\n'))}</pre></details>`;
     }
     if (m.note) body += `<div class="msg-note">${esc(m.note)}</div>`;
     if (m.aborted) body += `<div class="msg-note">중단됨${m.content ? ' · 여기까지 받은 내용은 저장돼 있어' : ''}</div>`;
@@ -1380,7 +1682,12 @@
     if (!p) { projectBarEl.hidden = true; projectBarEl.innerHTML = ''; return; }
     const nf = (p.files || []).length;
     const hasInstr = !!(p.instructions || '').trim();
-    const sub = hasInstr || nf ? [hasInstr ? '지침 적용' : '', nf ? '참고 파일 ' + nf + '개' : ''].filter(Boolean).join(' · ') : '지침 · 파일 없음 (기본 전송)';
+    const bits = [];
+    if (hasInstr) bits.push('지침 적용');
+    if (nf) bits.push('참고 파일 ' + nf + '개');
+    if (p.defaultModel) bits.push(p.defaultModel);
+    if (p.defaultEffort) bits.push(p.defaultEffort);
+    const sub = bits.length ? bits.join(' · ') : '지침 · 파일 없음 (기본 전송)';
     projectBarEl.hidden = false;
     projectBarEl.innerHTML = `<span class="proj-bar-ico">▣</span><b>프로젝트 · ${esc(p.name)}</b><span class="proj-bar-sub">${esc(sub)}</span>`;
   }
@@ -1521,10 +1828,13 @@
       const nf = (proj.files || []).length;
       const hasInstr = !!(proj.instructions || '').trim();
       projectViewNameEl.textContent = proj.name;
-      projectSubEl.textContent = (hasInstr ? '지침 ' + proj.instructions.trim().length + '자' : '지침 없음(기본 전송)') + ' · 참고 파일 ' + nf + '개';
+      const pbits = [hasInstr ? '지침 ' + proj.instructions.trim().length + '자' : '지침 없음(기본 전송)', '참고 파일 ' + nf + '개'];
+      if (proj.defaultModel) pbits.push(proj.defaultModel);
+      if (proj.defaultEffort) pbits.push(proj.defaultEffort);
+      projectSubEl.textContent = pbits.join(' · ');
     } else {
       projectListEl.innerHTML = projects.length ? projects.map(p => {
-        const n = chats.filter(c => c.projectId === p.id).length;
+        const n = chats.filter(c => !c.temp && c.projectId === p.id).length;
         return `<button class="project-item" type="button" data-openproj="${esc(p.id)}"><span class="proj-ico">▣</span><span class="proj-name">${esc(p.name)}</span><span class="proj-count">${n}개</span></button>`;
       }).join('') : '<div class="chat-list-empty">프로젝트가 없어</div>';
     }
@@ -1533,7 +1843,7 @@
 
   function renderChatList() {
     const term = drawerSearch.trim().toLowerCase();
-    const scoped = chats.filter(c => (drawerProjectId ? c.projectId === drawerProjectId : true));
+    const scoped = chats.filter(c => !c.temp && (drawerProjectId ? c.projectId === drawerProjectId : true));
     const list = sortedChats(scoped).filter(c => chatMatches(c, term));
     if (!list.length) {
       chatListEl.innerHTML = '<div class="chat-list-empty">' + (term ? '검색 결과가 없어' : (drawerProjectId ? '이 프로젝트에 아직 대화가 없어' : '아직 대화가 없어')) + '</div>';
@@ -1575,6 +1885,8 @@
     if (swMemoryRef) swMemoryRef.setAttribute('aria-checked', settings.memoryRef ? 'true' : 'false');
     if (swHistoryRef) swHistoryRef.setAttribute('aria-checked', settings.historyRef ? 'true' : 'false');
     if (swAutoMemory) swAutoMemory.setAttribute('aria-checked', settings.autoMemory ? 'true' : 'false');
+    if (swCalcTool) swCalcTool.setAttribute('aria-checked', settings.calcTool ? 'true' : 'false');
+    if (swCalcTool2) swCalcTool2.setAttribute('aria-checked', settings.calcTool ? 'true' : 'false');
     if (memCountEl) memCountEl.textContent = String(memories.length);
   }
   function renderMemList() {
@@ -1634,12 +1946,13 @@
     else if (name === 'settings') { settingsSheet.hidden = true; memorySheet.hidden = true; persistPendingNow(); }
   }
   function openSheet(name) {
-    if (name === 'model') { renderModelSheet(); modelSheet.hidden = false; }
+    if (name === 'model') { renderModelSheet(); renderMemoryUI(); modelSheet.hidden = false; }
     else if (name === 'settings') {
       setKey.value = settings.apiKey || '';
       setKey.type = 'password';
       el('btnShowKey').textContent = '보기';
       setBase.value = settings.baseUrl || DEFAULT_BASE;
+      if (setInstr) setInstr.value = settings.customInstructions || '';
       renderThemeUI();
       renderSettingsSegs();
       renderMemoryUI();
@@ -1661,14 +1974,53 @@
     drawerProjectId = null;
     drawerSearch = '';
     if (drawerSearchEl) drawerSearchEl.value = '';
+    renderTempUI();
     renderDrawer();
     drawerEl.hidden = false;
     overlayShown('drawer');
   }
   function closeDrawer() { drawerEl.hidden = true; overlayHidden('drawer'); }
 
+  /* ── 임시 채팅 (저장 안 함 · 메모리 미사용) ── */
+  function renderTempUI() {
+    if (swTempChat) swTempChat.setAttribute('aria-checked', tempMode ? 'true' : 'false');
+    if (tempBarEl) tempBarEl.hidden = !tempMode;
+  }
+  function discardTempChats() {
+    tempMode = false;
+    if (chats.some(c => c.temp)) {
+      chats = chats.filter(c => !c.temp);
+      if (currentId && !chats.some(c => c.id === currentId)) currentId = chats.length ? sortedChats(chats)[0].id : null;
+      try { if (currentId) localStorage.setItem(LS_CURRENT, currentId); else localStorage.removeItem(LS_CURRENT); } catch (e) { /* ignore */ }
+    }
+    renderTempUI();
+  }
+  function setTempMode(on) {
+    if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); renderTempUI(); return; }
+    if (on) {
+      if (tempMode) { closeDrawer(); return; }
+      tempMode = true;
+      stopDictation(true);
+      if (editingMsgId) cancelEdit();
+      currentId = null;
+      try { localStorage.removeItem(LS_CURRENT); } catch (e) { /* ignore */ }
+      setPendingProject(null);
+      closeDrawer();
+      renderTempUI();
+      renderAll();
+      inputEl.focus();
+      toast('임시 채팅 시작 · 저장되지 않고 메모리도 쓰지 않아', 2200);
+    } else {
+      discardTempChats();
+      closeDrawer();
+      renderAll();
+      toast('일반 채팅으로 · 임시 대화는 지웠어', 1800);
+    }
+  }
+
   /* ── 대화 ⋯ 메뉴 ── */
   let chatMenuId = null;
+  let tempMode = false;   // 임시 채팅: 저장 안 함 · 메모리 미사용 (세션 동안만)
   function openChatMenu(id) {
     const c = chats.find(x => x.id === id);
     if (!c) return;
@@ -1684,6 +2036,14 @@
   /* ── 프로젝트 시트 ── */
   let editingProjectId = null;
   let projDraftFiles = [];
+  let projDefaultModel = '';
+  let projDefaultEffort = '';
+  function renderProjModelSegs() {
+    if (projModelSeg) projModelSeg.innerHTML = [['', '기본값 따름']].concat(MODELS.map(m => [m.id, m.id])).map(pair =>
+      `<button type="button" data-pm="${esc(pair[0])}" class="${(projDefaultModel || '') === pair[0] ? 'active' : ''}">${esc(pair[1])}</button>`).join('');
+    if (projEffortSeg) projEffortSeg.innerHTML = [['', '기본값 따름']].concat(EFFORTS.map(e => [e, e])).map(pair =>
+      `<button type="button" data-pe="${esc(pair[0])}" class="${(projDefaultEffort || '') === pair[0] ? 'active' : ''}">${esc(pair[1])}</button>`).join('');
+  }
   function renderProjFiles() {
     projFilesEl.innerHTML = projDraftFiles.length ? projDraftFiles.map(f =>
       `<span class="attach-chip file" data-pfid="${esc(f.id)}" title="${esc(f.name)}"><span class="file-ico">▤</span><span class="file-name">${esc(f.name)}</span><button type="button" data-rmpf="${esc(f.id)}" aria-label="파일 빼기">✕</button></span>`
@@ -1696,7 +2056,10 @@
     projName.value = p ? p.name : '';
     projInstr.value = p ? (p.instructions || '') : '';
     projDraftFiles = p ? (p.files || []).map(f => Object.assign({}, f)) : [];
+    projDefaultModel = p ? (p.defaultModel || '') : '';
+    projDefaultEffort = p ? (p.defaultEffort || '') : '';
     renderProjFiles();
+    renderProjModelSegs();
     projDelete.hidden = !p;
     drawerEl.hidden = true;
     openSheet('project');
@@ -1731,9 +2094,11 @@
     if (editingProjectId) {
       p = getProject(editingProjectId);
       if (!p) return;
-      p.name = name; p.instructions = instructions; p.files = projDraftFiles.slice(); p.updatedAt = Date.now();
+      p.name = name; p.instructions = instructions; p.files = projDraftFiles.slice();
+      p.defaultModel = projDefaultModel || null; p.defaultEffort = projDefaultEffort || null;
+      p.updatedAt = Date.now();
     } else {
-      p = { id: uid(), name: name, instructions: instructions, files: projDraftFiles.slice(), createdAt: Date.now(), updatedAt: Date.now() };
+      p = { id: uid(), name: name, instructions: instructions, files: projDraftFiles.slice(), defaultModel: projDefaultModel || null, defaultEffort: projDefaultEffort || null, createdAt: Date.now(), updatedAt: Date.now() };
       projects.push(p);
     }
     saveProjects();
@@ -1771,6 +2136,107 @@
     drawerSearch = '';
     if (drawerSearchEl) drawerSearchEl.value = '';
     renderDrawer();
+  }
+
+  /* ── 사진 자르기 · 회전 모달 ── */
+  let cropIdx = -1;
+  let cropImg = null;
+  let cropRot = 0;
+  let cropRect = { x: 0.04, y: 0.04, w: 0.92, h: 0.92 };
+  let cropRotCanvas = null;
+  let cropDrag = null;
+  function openCrop(index) {
+    const p = pendingImages[index];
+    if (!p) return;
+    cropIdx = index;
+    cropRot = 0;
+    cropRect = { x: 0.04, y: 0.04, w: 0.92, h: 0.92 };
+    const img = new Image();
+    img.onload = () => { cropImg = img; cropModal.hidden = false; drawCrop(); };
+    img.onerror = () => toast('사진을 열지 못했어', 1800);
+    img.src = p.url;
+  }
+  function closeCrop() { cropModal.hidden = true; cropIdx = -1; cropImg = null; cropRotCanvas = null; cropDrag = null; }
+  function drawCrop() {
+    if (!cropImg) return;
+    const w0 = cropImg.naturalWidth, h0 = cropImg.naturalHeight;
+    const W = (cropRot % 2 === 1) ? h0 : w0, H = (cropRot % 2 === 1) ? w0 : h0;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
+    ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(cropRot * Math.PI / 2); ctx.drawImage(cropImg, -w0 / 2, -h0 / 2); ctx.restore();
+    cropRotCanvas = c;
+    cropCanvas.width = W; cropCanvas.height = H;
+    cropCanvas.getContext('2d').drawImage(c, 0, 0);
+    updateCropBox();
+  }
+  function updateCropBox() {
+    if (!cropBox || !cropCanvas) return;
+    cropBox.style.left = (cropRect.x * 100) + '%';
+    cropBox.style.top = (cropRect.y * 100) + '%';
+    cropBox.style.width = (cropRect.w * 100) + '%';
+    cropBox.style.height = (cropRect.h * 100) + '%';
+    if (cropSizeEl) cropSizeEl.textContent = Math.round(cropRect.w * cropCanvas.width) + ' × ' + Math.round(cropRect.h * cropCanvas.height) + ' px · 드래그로 조정';
+  }
+  function applyCrop() {
+    if (!cropRotCanvas || cropIdx < 0) return;
+    const W = cropRotCanvas.width, H = cropRotCanvas.height;
+    const sx = Math.max(0, Math.round(cropRect.x * W)), sy = Math.max(0, Math.round(cropRect.y * H));
+    const sw = Math.max(1, Math.min(W - sx, Math.round(cropRect.w * W))), sh = Math.max(1, Math.min(H - sy, Math.round(cropRect.h * H)));
+    const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(sw, sh));
+    const out = document.createElement('canvas');
+    out.width = Math.max(1, Math.round(sw * scale)); out.height = Math.max(1, Math.round(sh * scale));
+    const octx = out.getContext('2d');
+    octx.fillStyle = '#ffffff'; octx.fillRect(0, 0, out.width, out.height);
+    octx.drawImage(cropRotCanvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    const url = out.toDataURL('image/jpeg', IMAGE_QUALITY);
+    const cur = pendingImages[cropIdx];
+    if (cur) {
+      pendingImages[cropIdx] = { id: cur.id, url: url, width: out.width, height: out.height };
+      renderAttachments(); persistPendingNow(); updateSendBtn();
+      toast('사진을 잘라서 적용했어 · ' + out.width + '×' + out.height, 1700);
+    }
+    closeCrop();
+  }
+  function bindCrop() {
+    if (!cropBox) return;
+    cropBox.addEventListener('pointerdown', (e) => {
+      if (!cropRotCanvas) return;
+      e.preventDefault();
+      const handle = e.target.closest('[data-h]');
+      const r = cropCanvas.getBoundingClientRect();
+      cropDrag = { mode: handle ? handle.dataset.h : 'move', sx: e.clientX, sy: e.clientY, start: Object.assign({}, cropRect), W: r.width || 1, H: r.height || 1 };
+      try { cropBox.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
+    });
+    cropBox.addEventListener('pointermove', (e) => {
+      if (!cropDrag) return;
+      const dx = (e.clientX - cropDrag.sx) / cropDrag.W, dy = (e.clientY - cropDrag.sy) / cropDrag.H;
+      const s = cropDrag.start; const MIN = 0.06;
+      let r;
+      if (cropDrag.mode === 'move') {
+        r = { x: Math.min(1 - s.w, Math.max(0, s.x + dx)), y: Math.min(1 - s.h, Math.max(0, s.y + dy)), w: s.w, h: s.h };
+      } else {
+        let x1 = s.x, y1 = s.y, x2 = s.x + s.w, y2 = s.y + s.h;
+        if (cropDrag.mode.indexOf('w') !== -1) x1 = Math.min(x2 - MIN, Math.max(0, s.x + dx));
+        if (cropDrag.mode.indexOf('e') !== -1) x2 = Math.max(x1 + MIN, Math.min(1, s.x + s.w + dx));
+        if (cropDrag.mode.indexOf('n') !== -1) y1 = Math.min(y2 - MIN, Math.max(0, s.y + dy));
+        if (cropDrag.mode.indexOf('s') !== -1) y2 = Math.max(y1 + MIN, Math.min(1, s.y + s.h + dy));
+        r = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+      }
+      cropRect = r;
+      updateCropBox();
+    });
+    const end = (e) => {
+      if (!cropDrag) return;
+      cropDrag = null;
+      try { cropBox.releasePointerCapture(e.pointerId); } catch (x) { /* ignore */ }
+    };
+    cropBox.addEventListener('pointerup', end);
+    cropBox.addEventListener('pointercancel', end);
+    cropRotateBtn.addEventListener('click', () => { if (!cropImg) return; cropRot = (cropRot + 1) % 4; cropRect = { x: 0.04, y: 0.04, w: 0.92, h: 0.92 }; drawCrop(); });
+    cropResetBtn.addEventListener('click', () => { if (!cropImg) return; cropRot = 0; cropRect = { x: 0.04, y: 0.04, w: 0.92, h: 0.92 }; drawCrop(); });
+    cropCancelBtn.addEventListener('click', closeCrop);
+    cropApplyBtn.addEventListener('click', applyCrop);
   }
 
   /* ── 내 메시지 길게 누르기 메뉴 · 수정 후 다시 보내기 ── */
@@ -1962,7 +2428,7 @@
     const data = {
       app: 'CPA 풀이', version: APP_VERSION, exportedAt: new Date().toISOString(),
       projects: projects.map(p => ({ id: p.id, name: p.name, instructions: p.instructions || '', files: (p.files || []).map(f => ({ id: f.id, name: f.name, size: f.size })), createdAt: p.createdAt, updatedAt: p.updatedAt })),
-      chats: chats.map(c => ({
+      chats: chats.filter(c => !c.temp).map(c => ({
         id: c.id, title: c.title, projectId: c.projectId || null, pinned: !!c.pinned, createdAt: c.createdAt, updatedAt: c.updatedAt,
         messages: c.messages.map(m => { const o = Object.assign({}, m); if (o.images && o.images.length) { o.imgCount = o.images.length; delete o.images; } return o; }),
       })),
@@ -1972,7 +2438,7 @@
   }
   function exportMarkdown() {
     const lines = [];
-    for (const c of sortedChats(chats)) {
+    for (const c of sortedChats(chats.filter(x => !x.temp))) {
       const p = c.projectId ? getProject(c.projectId) : null;
       lines.push('# ' + (c.title || '새 대화') + (p ? '  (프로젝트: ' + p.name + ')' : ''));
       lines.push('', '_내보낸 시각: ' + new Date().toLocaleString('ko-KR') + '_', '');
@@ -1991,12 +2457,14 @@
 
   function switchChat(id) {
     if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); closeDrawer(); return; }
-    if (!chats.some(c => c.id === id)) return;
+    const target = chats.find(c => c.id === id);
+    if (!target) return;
+    if (tempMode && !target.temp) discardTempChats();
     stopDictation(true);
     if (editingMsgId) cancelEdit();
-    setPendingProject(null);
+    if (!target.temp) setPendingProject(null);
     currentId = id;
-    try { localStorage.setItem(LS_CURRENT, id); } catch (e) { /* ignore */ }
+    if (!target.temp) { try { localStorage.setItem(LS_CURRENT, id); } catch (e) { /* ignore */ } }
     closeDrawer();
     renderAll();
     scrollBottom(true);
@@ -2007,10 +2475,11 @@
     if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); return; }
     stopDictation(true);
     if (editingMsgId) cancelEdit();
-    setPendingProject(projectId || null);
+    setPendingProject(tempMode ? null : (projectId || null));
     currentId = null;
     try { localStorage.removeItem(LS_CURRENT); } catch (e) { /* ignore */ }
     closeDrawer();
+    renderTempUI();
     renderAll();
     inputEl.focus();
   }
@@ -2129,6 +2598,22 @@
     });
     setKey.addEventListener('input', () => { settings.apiKey = setKey.value.trim(); saveSettings(); });
     setBase.addEventListener('input', () => { settings.baseUrl = setBase.value.trim() || DEFAULT_BASE; saveSettings(); });
+    if (setInstr) setInstr.addEventListener('input', () => { settings.customInstructions = setInstr.value; saveSettings(); });
+    if (swTempChat) swTempChat.addEventListener('click', () => setTempMode(!tempMode));
+    if (tempExitBtn) tempExitBtn.addEventListener('click', () => setTempMode(false));
+    if (projModelSeg) projModelSeg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pm]');
+      if (!b) return;
+      projDefaultModel = b.dataset.pm || '';
+      renderProjModelSegs();
+    });
+    if (projEffortSeg) projEffortSeg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pe]');
+      if (!b) return;
+      projDefaultEffort = b.dataset.pe || '';
+      renderProjModelSegs();
+    });
+    bindCrop();
     el('btnShowKey').addEventListener('click', () => {
       const show = setKey.type === 'password';
       setKey.type = show ? 'text' : 'password';
@@ -2147,6 +2632,14 @@
     toggleSwitch(swMemoryRef, 'memoryRef', '저장된 메모리 참조');
     toggleSwitch(swHistoryRef, 'historyRef', '채팅 기록 참조');
     toggleSwitch(swAutoMemory, 'autoMemory', '자동 학습 메모리');
+    const toggleCalc = () => {
+      settings.calcTool = !settings.calcTool;
+      saveSettings();
+      renderMemoryUI();
+      toast('계산 검산 도구(calc) ' + (settings.calcTool ? '켬 · 요청에 tools 스키마 첨부' : '끔 · tools 없이 전송'), 1600);
+    };
+    if (swCalcTool) swCalcTool.addEventListener('click', toggleCalc);
+    if (swCalcTool2) swCalcTool2.addEventListener('click', toggleCalc);
     btnMemoryManage.addEventListener('click', () => openSheet('memory'));
     memorySheet.querySelectorAll('[data-close="memory"]').forEach(n => n.addEventListener('click', () => closeSheet('memory')));
     memDone.addEventListener('click', () => closeSheet('memory'));
@@ -2281,6 +2774,14 @@
       if (rmf) {
         pendingFiles = pendingFiles.filter(f => f.id !== rmf.dataset.rmfile);
         renderAttachments(); persistPendingNow(); updateSendBtn();
+        return;
+      }
+      // 사진 썸네일을 누르면 자르기·회전 모달
+      const chipImg = e.target.closest('.attach-chip img');
+      if (chipImg) {
+        const chip = chipImg.closest('.attach-chip');
+        const idx = pendingImages.findIndex(p => p.id === (chip ? chip.dataset.att : ''));
+        if (idx >= 0) openCrop(idx);
       }
     });
 
@@ -2447,6 +2948,8 @@
       if (sp) { speakMsg(sp.dataset.speak); return; }
       const sh = e.target.closest('[data-share]');
       if (sh) { shareMsg(sh.dataset.share); return; }
+      const br = e.target.closest('[data-branch]');
+      if (br) { branchFromMessage(br.dataset.branch); return; }
       const rg = e.target.closest('[data-regen]');
       if (rg) {
         if (lpFired) { lpFired = false; return; }
@@ -2631,6 +3134,7 @@
     applyTheme();
     bindEvents();
     bindViewport();
+    renderTempUI();
     renderAll();
     if (chats.length) scrollBottom(true);
     restoreState().then(() => {
@@ -2646,9 +3150,11 @@
       state: () => ({
         settings: settings, chats: chats, currentId: currentId, projects: projects, memories: memories, pendingProjectId: pendingProjectId, drawerProjectId: drawerProjectId,
         pending: pendingImages.map(p => ({ id: p.id, width: p.width, height: p.height })), pendingFiles: pendingFiles.map(f => ({ id: f.id, name: f.name, size: f.size, text: f.text, truncated: !!f.truncated })),
-        editingMsgId: editingMsgId, draft: readDraft(),
+        editingMsgId: editingMsgId, draft: readDraft(), tempMode: tempMode,
       }),
       apiEffort: apiEffort,
+      calcEval: calcEval,
+      calcTool: CALC_TOOL,
       processPhoto: processPhoto,
       normalizeBase: normalizeBase,
     };
