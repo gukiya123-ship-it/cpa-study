@@ -2,9 +2,18 @@
 
 CPA 문제 사진을 올리면 풀이·계산식을 바로 풀어주는 초경량 AI 채팅 PWA.
 
-- GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 **v1.3.3**)
+- GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 **v1.3.4**)
 - 설치: 앱 주소 접속 → 브라우저 메뉴 「홈 화면에 추가」 (Android WebAPK / iOS 홈 화면 앱)
 - 폰에 설치된 앱은 서비스 워커가 새 버전을 받아 즉시 새 화면으로 바뀐다.
+
+## v1.3.4 — API 중계 교체: UnoRouter 기본값 (기존 APIMaster 주소·키는 백업/복원)
+
+- **기본 API 주소 = UnoRouter** `https://api.unorouter.com/v1` (그룹 auto = 모델별 최저가 라우팅). 1회 마이그레이션(`cpaStudy.migrated.v134.unorouter`): 기존 주소가 `apimaster.ai`/`openlux`/비어 있으면 주소를 UnoRouter로 바꾸고, **기존 APIMaster 키는 `apiKeyPrev`에 백업한 뒤 비운다**(UnoRouter에서는 통하지 않기 때문).
+- **키 다시 넣기 안내**: 설정 시트의 API 키 아래에 “UnoRouter 키를 붙여넣어 줘” 안내 + **`이전 APIMaster 키 복원`** 버튼(누르면 백업한 키와 `https://apimaster.ai/v1` 주소로 한 번에 되돌림). 키는 계속 이 기기 localStorage에만 남는다(저장소에 하드코딩 없음).
+- **단가표 갱신**: UnoRouter 실측(auto 최저가 그룹, 수수료 없음) — `gpt-6.3-astra` $0.288/$1.44, `gpt-6.2-sol` $0.058/$0.290 (1M 토큰, APIMaster 실청구의 약 0.66배·0.51배). 캐시 읽기 할인율도 UnoRouter는 입력가의 0.05×(APIMaster로 되돌리면 기존 0.1×·1.05 수수료표를 다시 씀).
+- **청구 헤더**: `X-APIMaster-Include-Billing: true`는 APIMaster 주소일 때만 보낸다(UnoRouter에는 표준 `Authorization`/`Content-Type`만). UnoRouter 응답에는 `apimaster_billing`이 없으므로 답변 아래 메타는 `입력 N · 출력 M · ≈ $x`만 표시(오류 없음).
+- **JS 변경 없음**: 모델(`gpt-6.3-astra`/`gpt-6.2-sol`)·추론(`light`→전송 `low`, `medium`, `high`, `xhigh`)·사진 `detail:'high'`·calc 도구·프로젝트/메모리/분기/자르기 등 v1.3.1~1.3.3 기능 그대로. UnoRouter `gpt-6.3-astra`·`gpt-6.2-sol`는 모두 vision·tools·reasoning·streaming·system을 지원함을 모델 페이지에서 확인.
+- **오류 안내 보강**: 401/403은 서버 메시지 짧게 덧붙임(UnoRouter `consent_required` 등), 402는 “한도·가격 제한에 걸렸어” 문구.
 
 ## v1.3.3 — 맞춤형 지침 · 임시 채팅 · 사진 자르기/회전 · 대화 분기 · 프로젝트 기본 모델 · 계산 검산 도구(calc)
 
@@ -42,23 +51,25 @@ CPA 문제 사진을 올리면 풀이·계산식을 바로 풀어주는 초경�
 - **이전 버전 호환**: localStorage 키(`cpaStudy.settings.v1`·`cpaStudy.chats.v1`·`cpaStudy.current.v1`)를 그대로 써서 기존 API 키·주소·대화가 유지된다. 첫 실행에서 1회만 테마를 다크로, 모델을 `gpt-6.3-astra`·추론 `light`로, 주소가 OpenLux면 APIMaster(`https://apimaster.ai/v1`)로 바꾼다(`cpaStudy.migrated.v130.gptClone`).
 - **서비스 워커 v1.3.0**: 페이지(navigate)는 `cache: 'no-store'`로 항상 네트워크에서 받고, `skipWaiting` + `clients.claim` 뒤 앱이 `controllerchange`를 받으면 즉시 새로고침한다.
 
-## 단가 (APIMaster 공개 단가 · 2026-12-27 기준)
+## 단가 (UnoRouter 실측 · 2026-12-27 기준)
 
-- `gpt-6.3-astra` 입력 $0.4172 / 출력 $2.0860 (1M 토큰)
-- `gpt-6.2-sol` 입력 $0.1073 / 출력 $0.5366 (1M 토큰)
-- 실제 청구는 default 그룹 5% 수수료가 붙어 ≈ 1.05배 (응답의 `apimaster_billing.total_cost`가 실청구 — 답변 아래에 표시)
+- `gpt-6.3-astra` 입력 $0.288 / 출력 $1.44 (1M 토큰) — auto 최저가 그룹 0.036×(a7-supplier-id-2730-7951), 수수료 없음 · 캐시 읽기 $0.0144
+- `gpt-6.2-sol` 입력 $0.058 / 출력 $0.290 (1M 토큰) — auto 최저가 그룹 0.029×(a7-supplier-id-121-1973), 수수료 없음 · 캐시 읽기 $0.0029
+- 실호출 검증(전환사채 희석EPS, high): astra 1,698자·추론 45토큰·27.0초·$0.001618 / sol 649자·추론 68토큰·12.9초·$0.000148 — 둘 다 정답(872.73원/813.33원)
+- (이전) APIMaster 공개 단가: astra $0.4172/$2.0860, sol $0.1073/$0.5366, 청구 ×1.05 — `PRICES_APIMASTER`에 남겨 두어 되돌리면 자동 적용
 
 ## 파일
 
 - `index.html` — 화면 껍데기 · 설정/모델 시트 · 드로어
 - `styles.css` — 다크(기본)/라이트 테마 · 마크다운/KaTeX · 입력창
 - `app.js` — 상태·사진 처리·마크다운/수식·API 스트리밍·렌더·이벤트·서비스워커 등록 (진단용 `window.__cpa`)
-- `sw.js` — 서비스 워커(캐시 `cpa-study-v1.3.0`), 앱 껍데기·CDN만 캐시, AI API는 캐시 안 함
+- `sw.js` — 서비스 워커(캐시 `cpa-study-v1.3.4`), 앱 껍데기·CDN만 캐시, AI API는 캐시 안 함
 - `manifest.webmanifest` · 아이콘
 - `data.js` — 과거 버전용 데이터(현재 미사용)
 
 ## 변경 기록
 
+- **v1.3.4** (2026-12-27): API 중계 교체 — 기본 주소 UnoRouter(`https://api.unorouter.com/v1`), 단가표 갱신, APIMaster 키 백업·복원 버튼, 청구 헤더 조건부
 - **v1.3.3** (2026-12-27): 맞춤형 지침·임시 채팅·사진 자르기/회전·대화 분기·프로젝트 기본 모델/추론강도·계산 검산 도구(calc)
 
 - **v1.3.2** (2026-12-27): 첨부 바텀시트(카메라/사진/파일)·받아쓰기·답변 액션 줄·사용자 메시지 편집·드로어 검색/메뉴·프로젝트(지침·참고 파일)·학습 메모리(참조/기록 참조/자동 학습)

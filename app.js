@@ -1,4 +1,4 @@
-/* CPA 풀이 v1.3.3 — GPT 앱 스타일 초경량 AI 채팅 PWA
+/* CPA 풀이 v1.3.4 — GPT 앱 스타일 초경량 AI 채팅 PWA
  * - API 키는 이 브라우저의 localStorage에만 저장한다 (코드·저장소에 하드코딩 없음).
  * - OpenAI 호환 POST {baseUrl}/chat/completions · 스트리밍 SSE + 비스트리밍 폴백.
  * - 기본은 시스템 프롬프트 없이(쌩) 질문·사진을 그대로 보낸다. 프로젝트 지침·참고 파일을 직접 넣었을 때만 system 포함.
@@ -7,25 +7,30 @@
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.3.3';
+  const APP_VERSION = '1.3.4';
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
   const LS_DRAFT = 'cpaStudy.draft.v1';
   const LS_INFLIGHT = 'cpaStudy.draftInflight.v1';
   const LS_MIG = 'cpaStudy.migrated.v130.gptClone';
+  const LS_MIG134 = 'cpaStudy.migrated.v134.unorouter';
   const LS_PROJECTS = 'cpaStudy.projects.v1';
   const LS_PENDING_PROJECT = 'cpaStudy.pendingProject.v1';
   const LS_MEMORIES = 'cpaStudy.memories.v1';
   const MAX_MEMORIES = 100;
   const MAX_MEMORY_CHARS = 300;
-  const DEFAULT_BASE = 'https://apimaster.ai/v1';
+  // v1.3.4: 기본 API 주소를 UnoRouter로 교체 (이전 APIMaster 주소는 설정에서 복원 가능)
+  const DEFAULT_BASE = 'https://api.unorouter.com/v1';
+  const LEGACY_BASE = 'https://apimaster.ai/v1';
   const HISTORY_LIMIT = 16;
   const MAX_IMAGES = 4;
   const MAX_IMAGE_SIDE = 2048;
   const IMAGE_QUALITY = 0.92;
   const CACHE_RATE = 0.1;
-  const APIMASTER_FEE = 1.05;
+  const APIMASTER_FEE = 1.05; // APIMaster(구) 호출에만 5% 수수료
+  const APIMASTER_CACHE_RATE = 0.1;
+  const UNOROUTER_CACHE_RATE = 0.05; // UnoRouter gpt-6.3-astra/6.2-sol 캐시 읽기 = 입력가의 0.05x
   const DRAFT_DB = 'cpaStudyDraftDB';
   const DB_VERSION = 2;
   const DRAFT_STORE = 'kv';
@@ -45,8 +50,15 @@
   const EFFORTS = ['light', 'medium', 'high', 'xhigh'];
   // APIMaster gpt-6.3-astra는 reasoning_effort "light"를 400으로 거부해서 실제 전송은 low로 매핑
   function apiEffort(e) { return e === 'light' ? 'low' : e; }
+  // UnoRouter(auto 최저가 그룹) 실측 단가 — USD / 1M 토큰 (입력, 출력), 수수료 없음
+  // 2026-12-27 실호출: astra 0.036x 그룹 $0.288/$1.44 · sol 0.029x 그룹 $0.058/$0.290 (APIMaster 실청구의 약 0.66배·0.51배)
   const PRICES = {
-    'gpt-6.3-astra': [0.4172, 2.0860], // USD / 1M 토큰 (입력, 출력) — 공개 단가
+    'gpt-6.3-astra': [0.288, 1.44],
+    'gpt-6.2-sol': [0.058, 0.290],
+  };
+  // 이전 APIMaster 주소로 되돌렸을 때 쓰는 공개 단가 (실청구는 ×1.05)
+  const PRICES_APIMASTER = {
+    'gpt-6.3-astra': [0.4172, 2.0860],
     'gpt-6.2-sol': [0.1073, 0.5366],
   };
   // 계산 검산 도구: 입력 토큰을 부풀리지 않는 최소 영문 스키마 (짧은 설명·1개 인자)
@@ -270,6 +282,8 @@
   function defaultSettings() {
     return {
       apiKey: '',
+      apiKeyPrev: '',
+      apiKeyPrevBase: '',
       baseUrl: DEFAULT_BASE,
       model: 'gpt-6.3-astra',
       effort: 'light',
@@ -309,6 +323,27 @@
     saveSettings();
     try { localStorage.setItem(LS_MIG, '1'); } catch (e) { /* ignore */ }
   }
+
+  // v1.3.4 1회 이전: 기본 주소를 UnoRouter로. 기존 APIMaster 키는 UnoRouter에서 통하지 않으므로
+  // apiKeyPrev에 백업해 두고 비운다(설정의 ‘이전 APIMaster 키 복원’ 버튼으로 되돌릴 수 있다).
+  let migrated134 = false;
+  try { migrated134 = localStorage.getItem(LS_MIG134) === '1'; } catch (e) { migrated134 = false; }
+  if (!migrated134) {
+    const curBase = String(settings.baseUrl || '').trim();
+    const wasLegacy = !curBase || /apimaster\.ai/i.test(curBase) || /openlux/i.test(curBase) || curBase.replace(/\/+$/, '') === DEFAULT_BASE;
+    if (wasLegacy) {
+      if (settings.apiKey && String(settings.apiKey).trim()) {
+        settings.apiKeyPrev = String(settings.apiKey).trim();
+        settings.apiKeyPrevBase = curBase && /apimaster\.ai/i.test(curBase) ? curBase : LEGACY_BASE;
+        settings.apiKey = '';
+      }
+      settings.baseUrl = DEFAULT_BASE;
+      saveSettings();
+    }
+    try { localStorage.setItem(LS_MIG134, '1'); } catch (e) { /* ignore */ }
+  }
+  if (typeof settings.apiKeyPrev !== 'string') settings.apiKeyPrev = '';
+  if (typeof settings.apiKeyPrevBase !== 'string') settings.apiKeyPrevBase = '';
   function saveSettings() {
     try { localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); } catch (e) { /* ignore */ }
   }
@@ -858,7 +893,12 @@
     return b;
   }
 
-  function priceFor(model) { return PRICES[model] || null; }
+  // 현재 Base URL이 APIMaster(구)인지에 따라 단가표·수수료·캐시율을 고른다
+  function isApiMasterBase(b) { return /apimaster\.ai/i.test(String(b == null ? (settings.baseUrl || '') : b)); }
+  function isUnoRouterBase(b) { return /unorouter\.com/i.test(String(b == null ? (settings.baseUrl || '') : b)); }
+  function priceFor(model) { return (isApiMasterBase() ? PRICES_APIMASTER : PRICES)[model] || null; }
+  function feeFor() { return isApiMasterBase() ? APIMASTER_FEE : 1; }
+  function cacheRateFor() { return isApiMasterBase() ? APIMASTER_CACHE_RATE : UNOROUTER_CACHE_RATE; }
   function makeUsage(u, model) {
     if (!u || typeof u !== 'object') return null;
     let prompt = num(u.prompt_tokens != null ? u.prompt_tokens : u.input_tokens);
@@ -876,7 +916,7 @@
     let cost = null;
     if (price) {
       const uncached = Math.max(0, prompt - cached);
-      cost = (uncached * price[0] + cached * price[0] * CACHE_RATE + completion * price[1]) / 1e6 * APIMASTER_FEE;
+      cost = (uncached * price[0] + cached * price[0] * cacheRateFor() + completion * price[1]) / 1e6 * feeFor();
     }
     return { prompt, cached, completion, reasoning, total, cost };
   }
@@ -1014,11 +1054,15 @@
       try {
         res = await fetch(url, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + settings.apiKey.trim(),
-            'X-APIMaster-Include-Billing': 'true',
-          },
+          headers: (function () {
+            const h = {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ' + settings.apiKey.trim(),
+            };
+            // 청구 메타 헤더는 APIMaster일 때만 (UnoRouter는 표준 헤더만 보낸다)
+            if (isApiMasterBase()) h['X-APIMaster-Include-Billing'] = 'true';
+            return h;
+          })(),
           body: JSON.stringify(p),
           signal: signal,
         });
@@ -1079,7 +1123,8 @@
 
   function describeError(err) {
     if (err && err.name === 'ApiError') {
-      if (err.status === 401 || err.status === 403) return 'API 키가 거부됐어 (HTTP ' + err.status + '). 설정에서 키를 다시 확인해줘.';
+      if (err.status === 401 || err.status === 403) return 'API 키가 거부됐어 (HTTP ' + err.status + '). 설정에서 키를 다시 확인해줘.' + (err.message ? ' · ' + String(err.message).slice(0, 160) : '');
+      if (err.status === 402) return '한도·가격 제한에 걸렸어 (HTTP 402): ' + String(err.message || '').slice(0, 200);
       if (err.status === 404) return 'API 주소가 맞는지 확인해줘 (HTTP 404). 설정의 Base URL을 봐줘.';
       if (err.status === 429) return '요청 한도에 걸렸어 (HTTP 429). 잠깐 뒤 다시 시도해줘.';
       if (err.status === 0 && err.message === 'NETWORK') return '네트워크 연결에 실패했어. 인터넷 연결을 확인해줘.';
@@ -1904,6 +1949,32 @@
     if (!themeSeg) return;
     themeSeg.querySelectorAll('button[data-theme]').forEach(b => b.classList.toggle('active', b.dataset.theme === settings.theme));
   }
+
+  // 설정 시트의 API 키 안내: UnoRouter로 바꾼 뒤 키가 비어 있으면 안내 + 이전 APIMaster 키 복원 버튼
+  function renderKeyHint() {
+    const hint = el('keyHint');
+    const restore = el('btnRestorePrevKey');
+    if (hint) {
+      const hasKey = !!(settings.apiKey && String(settings.apiKey).trim());
+      if (!hasKey) {
+        hint.hidden = false;
+        hint.textContent = isUnoRouterBase()
+          ? 'UnoRouter 키를 붙여넣어 줘 (unorouter.com → API 키). 이전 APIMaster 키는 백업해 뒀어 — 아래 복원 버튼으로 되돌릴 수 있어.'
+          : 'API 키를 붙여넣어 줘.';
+      } else {
+        hint.hidden = true;
+        hint.textContent = '';
+      }
+    }
+    if (restore) {
+      if (settings.apiKeyPrev) {
+        restore.hidden = false;
+        restore.textContent = '이전 APIMaster 키 복원 (' + (settings.apiKeyPrevBase || LEGACY_BASE) + ')';
+      } else {
+        restore.hidden = true;
+      }
+    }
+  }
   function applyTheme() {
     const t = settings.theme === 'light' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', t);
@@ -1952,6 +2023,7 @@
       setKey.type = 'password';
       el('btnShowKey').textContent = '보기';
       setBase.value = settings.baseUrl || DEFAULT_BASE;
+      renderKeyHint();
       if (setInstr) setInstr.value = settings.customInstructions || '';
       renderThemeUI();
       renderSettingsSegs();
@@ -2596,8 +2668,20 @@
       renderModelSheet();
       renderTopbar();
     });
-    setKey.addEventListener('input', () => { settings.apiKey = setKey.value.trim(); saveSettings(); });
-    setBase.addEventListener('input', () => { settings.baseUrl = setBase.value.trim() || DEFAULT_BASE; saveSettings(); });
+    setKey.addEventListener('input', () => { settings.apiKey = setKey.value.trim(); saveSettings(); renderKeyHint(); });
+    setBase.addEventListener('input', () => { settings.baseUrl = setBase.value.trim() || DEFAULT_BASE; saveSettings(); renderKeyHint(); });
+    if (el('btnRestorePrevKey')) el('btnRestorePrevKey').addEventListener('click', () => {
+      if (!settings.apiKeyPrev) return;
+      settings.apiKey = settings.apiKeyPrev;
+      settings.baseUrl = settings.apiKeyPrevBase || LEGACY_BASE;
+      settings.apiKeyPrev = '';
+      settings.apiKeyPrevBase = '';
+      saveSettings();
+      setKey.value = settings.apiKey;
+      setBase.value = settings.baseUrl;
+      renderKeyHint();
+      toast('이전 APIMaster 키와 주소로 되돌렸어', 2200);
+    });
     if (setInstr) setInstr.addEventListener('input', () => { settings.customInstructions = setInstr.value; saveSettings(); });
     if (swTempChat) swTempChat.addEventListener('click', () => setTempMode(!tempMode));
     if (tempExitBtn) tempExitBtn.addEventListener('click', () => setTempMode(false));
@@ -3153,6 +3237,9 @@
         editingMsgId: editingMsgId, draft: readDraft(), tempMode: tempMode,
       }),
       apiEffort: apiEffort,
+      priceFor: priceFor,
+      isApiMasterBase: isApiMasterBase,
+      isUnoRouterBase: isUnoRouterBase,
       calcEval: calcEval,
       calcTool: CALC_TOOL,
       processPhoto: processPhoto,

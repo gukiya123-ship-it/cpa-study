@@ -28,7 +28,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
-<link rel="stylesheet" href="./styles.css?v=1.3.3">
+<link rel="stylesheet" href="./styles.css?v=1.3.4">
 </head>
 <body>
 <div class="app" id="app">
@@ -291,10 +291,12 @@
         <input id="setKey" type="password" placeholder="여기에 키를 붙여넣기" autocomplete="off" spellcheck="false">
         <button class="btn small" id="btnShowKey" type="button">보기</button>
       </div>
+      <p class="field-hint" id="keyHint" hidden></p>
+      <button class="btn small" id="btnRestorePrevKey" type="button" hidden>이전 APIMaster 키 복원</button>
     </div>
     <div class="field">
       <label for="setBase">API 주소 (Base URL)</label>
-      <input id="setBase" type="url" placeholder="https://apimaster.ai/v1" autocomplete="off" spellcheck="false">
+      <input id="setBase" type="url" placeholder="https://api.unorouter.com/v1" autocomplete="off" spellcheck="false">
     </div>
     <div class="field">
       <label for="setInstr">맞춤형 지침 (개인 맞춤 설정)</label>
@@ -341,7 +343,7 @@
     </div>
     <button class="btn danger" id="btnClearAll" type="button">대화 기록 모두 지우기</button>
     <p class="sheet-note">키는 이 기기 브라우저(localStorage)에만 저장돼요. 서버·GitHub에는 올라가지 않아요.</p>
-    <p class="sheet-ver" id="sheetVer">CPA 풀이 v1.3.3</p>
+    <p class="sheet-ver" id="sheetVer">CPA 풀이 v1.3.4</p>
   </section>
 </div>
 
@@ -369,6 +371,6 @@
 
 <script defer src="https://cdn.jsdelivr.net/npm/marked@18.4.4/lib/marked.umd.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
-<script defer src="./app.js?v=1.3.3"></script>
+<script defer src="./app.js?v=1.3.4"></script>
 </body>
 </html>
