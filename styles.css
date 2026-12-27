@@ -1,4 +1,4 @@
-/* CPA 풀이 v1.3.1 — GPT 앱 스타일 (검정 배경 · 흰 글씨) */
+/* CPA 풀이 v1.3.2 — GPT 앱 스타일 (검정 배경 · 흰 글씨) */
 :root {
   --bg: #000000;
   --surface: #212121;
@@ -230,6 +230,21 @@ button { cursor: pointer; }
 .md .katex-display > .katex { white-space: nowrap; }
 
 /* ── 입력창 ── */
+.edit-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 0 4px 8px; padding: 8px 12px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--line-2);
+  font-size: 12.5px; color: var(--text-2);
+}
+.link-btn { border: 0; background: transparent; color: var(--link); font-size: 13px; font-weight: 650; padding: 4px 6px; border-radius: 8px; }
+.project-bar {
+  display: flex; align-items: center; gap: 6px; margin: 0 4px 8px; padding: 7px 12px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--line-2); font-size: 13px; color: var(--text);
+  white-space: nowrap; overflow: hidden;
+}
+.project-bar .proj-bar-ico { color: var(--muted); font-size: 12px; }
+.project-bar b { font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
+.project-bar .proj-bar-sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .composer-wrap {
   flex: 0 0 auto;
   padding: 6px 12px calc(10px + var(--safe-b));
@@ -352,6 +367,123 @@ html[data-theme="light"] .opt.active { background: #ececec; }
 .btn { border: 1px solid var(--line-2); background: var(--surface-2); color: var(--text); border-radius: 12px; padding: 11px 16px; font-size: 15px; font-weight: 600; }
 .btn.small { padding: 10px 12px; font-size: 13.5px; border-radius: 10px; }
 .btn.danger { width: 100%; border-color: rgba(255, 123, 114, .4); color: var(--danger); background: transparent; margin-top: 4px; }
+
+/* ── 바텀시트 안의 입력 · 버튼 ── */
+.field textarea {
+  width: 100%; border: 1px solid var(--line-2); border-radius: 12px; background: var(--bg); color: var(--text);
+  padding: 11px 12px; font-size: 15px; line-height: 1.5; outline: none; resize: vertical; font-family: inherit; display: block;
+}
+.field textarea:focus { border-color: var(--text); }
+.field-hint { font-size: 12.5px; color: var(--muted); }
+.sheet-btn-row { display: flex; gap: 8px; margin-top: 8px; }
+.sheet-btn-row .btn { flex: 1 1 0; }
+.btn.danger { width: 100%; }
+.chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 14px; }
+.chip { border: 1px solid var(--line-2); background: transparent; color: var(--text); border-radius: 999px; padding: 7px 12px; font-size: 13px; }
+.chip.active { background: var(--text); color: var(--bg); border-color: var(--text); }
+.opt.attach-opt { justify-content: flex-start; gap: 12px; }
+.attach-opt .opt-ico { width: 36px; height: 36px; border-radius: 10px; background: var(--surface-2); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; color: var(--text); }
+html[data-theme="light"] .attach-opt .opt-ico { background: #ececec; }
+.attach-opt .opt-text { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.attach-opt .opt-text b { font-size: 15px; font-weight: 650; }
+.attach-opt .opt-text span { font-size: 12.5px; color: var(--muted); }
+.proj-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+
+/* ── 입력창: 마이크 · 파일 칩 ── */
+.mic-btn { color: var(--composer-ink); width: 38px; height: 38px; border-radius: 50%; flex: 0 0 auto; }
+.mic-btn:active { background: rgba(255, 255, 255, .1); }
+html[data-theme="light"] .mic-btn:active { background: rgba(0, 0, 0, .08); }
+.mic-btn.listening { color: #ff6b6b; }
+.mic-btn.listening svg { animation: micPulse 1s ease-in-out infinite; }
+@keyframes micPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.92); } }
+.attach-chip.file {
+  width: auto; max-width: 170px; height: 44px; padding: 0 28px 0 10px; border-radius: 12px;
+  display: inline-flex; align-items: center; gap: 6px; background: var(--surface); color: var(--text); font-size: 12.5px;
+}
+.attach-chip.file .file-ico { color: var(--muted); font-size: 12px; flex: 0 0 auto; }
+.attach-chip.file .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-chip.file button { top: 50%; right: 3px; transform: translateY(-50%); width: 20px; height: 20px; }
+
+/* ── 사용자 말풍선 파일 ── */
+.bubble-files { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 8px; }
+.msg-file { border: 1px solid var(--line-2); border-radius: 12px; background: rgba(0, 0, 0, .22); padding: 6px 10px; font-size: 13px; }
+html[data-theme="light"] .msg-file { background: rgba(0, 0, 0, .04); }
+.msg-file summary { cursor: pointer; list-style: none; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-file summary::-webkit-details-marker { display: none; }
+.msg-file pre { margin: 8px 0 2px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.5; color: var(--text-2); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.msg.user .bubble { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+
+/* ── 답변 액션 줄 (GPT 앱 스타일) ── */
+.msg-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; margin-top: 8px; margin-left: -7px; min-height: 34px; }
+.act-btn {
+  width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; background: transparent; color: var(--muted); border-radius: 10px; padding: 0; flex: 0 0 auto;
+}
+.act-btn:active { background: var(--surface-2); }
+.act-btn.on { color: var(--text); }
+.act-btn.copied { color: var(--ok); }
+.act-btn .ico-check { display: none; }
+.act-btn.copied .ico-copy { display: none; }
+.act-btn.copied .ico-check { display: block; }
+.msg-actions .foot-meta { margin-left: auto; font-size: 11px; color: var(--muted); padding-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* ── 드로어: 검색 · 프로젝트 ── */
+.drawer-search { padding: 0 2px 8px; flex: 0 0 auto; }
+.drawer-search input {
+  width: 100%; border: 1px solid var(--line-2); border-radius: 12px; background: rgba(255, 255, 255, .06);
+  color: inherit; padding: 9px 12px; font-size: 14px; outline: none;
+}
+html[data-theme="light"] .drawer-search input { background: rgba(0, 0, 0, .04); }
+.drawer-search input:focus { border-color: var(--muted); }
+.drawer-projects { flex: 0 0 auto; max-height: 34%; display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid rgba(255, 255, 255, .09); padding-bottom: 6px; margin-bottom: 4px; }
+html[data-theme="light"] .drawer-projects { border-bottom-color: rgba(0, 0, 0, .09); }
+.drawer-sec-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 6px; font-size: 12.5px; color: var(--muted); }
+.drawer-sec-head button { border: 0; background: transparent; color: var(--link); font-size: 12.5px; font-weight: 650; padding: 4px 6px; border-radius: 8px; }
+.project-list { overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.project-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: inherit;
+  text-align: left; padding: 9px 10px; border-radius: 10px; font-size: 14px;
+}
+.project-item:active { background: rgba(255, 255, 255, .08); }
+html[data-theme="light"] .project-item:active { background: rgba(0, 0, 0, .06); }
+.project-item .proj-ico { color: var(--muted); font-size: 11px; flex: 0 0 auto; }
+.project-item .proj-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.project-item .proj-count { color: var(--muted); font-size: 12px; flex: 0 0 auto; }
+.project-view { flex: 0 0 auto; border-bottom: 1px solid rgba(255, 255, 255, .09); padding-bottom: 6px; margin-bottom: 4px; }
+html[data-theme="light"] .project-view { border-bottom-color: rgba(0, 0, 0, .09); }
+.project-head { display: flex; align-items: center; gap: 4px; padding: 2px 4px; }
+.project-head b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+.project-head .icon-btn { width: 36px; height: 36px; }
+.project-sub { padding: 0 8px 6px 44px; font-size: 12px; color: var(--muted); }
+.chat-item-more {
+  border: 0; background: transparent; color: var(--muted); width: 36px; height: 36px; border-radius: 8px; flex: 0 0 auto;
+  font-size: 18px; line-height: 1; padding: 0;
+}
+.chat-item-more:active { background: rgba(255, 255, 255, .1); }
+html[data-theme="light"] .chat-item-more:active { background: rgba(0, 0, 0, .07); }
+.chat-proj-tag {
+  display: inline-block; font-size: 11px; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px;
+  padding: 0 6px; margin-right: 6px; vertical-align: 1px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pin-mark { color: var(--muted); font-size: 11px; flex: 0 0 auto; padding-left: 6px; }
+.chat-list-empty { color: var(--muted); font-size: 13px; padding: 12px; }
+
+/* ── 메모리 토글 · 관리 ── */
+.toggle-list { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; }
+.toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 2px; font-size: 14.5px; border-bottom: 1px solid var(--line); }
+.toggle-row:last-child { border-bottom: 0; }
+.switch { width: 46px; height: 28px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--surface-2); position: relative; padding: 0; flex: 0 0 auto; transition: background .15s ease, border-color .15s ease; }
+.switch i { position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; border-radius: 50%; background: #8a8a8a; transition: transform .15s ease, background .15s ease; }
+.switch[aria-checked="true"] { background: var(--text); border-color: var(--text); }
+.switch[aria-checked="true"] i { transform: translateX(18px); background: var(--bg); }
+.mem-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px; max-height: 46dvh; overflow-y: auto; }
+.mem-item { border: 1px solid var(--line-2); border-radius: 12px; padding: 9px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--surface); }
+.mem-item .mem-text { font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.mem-item .mem-btns { display: flex; gap: 6px; justify-content: flex-end; }
+.mem-item .mem-btns .btn { padding: 5px 10px; font-size: 12.5px; border-radius: 8px; }
+.mem-item.editing .mem-edit-input { width: 100%; border: 1px solid var(--line-2); border-radius: 10px; background: var(--bg); color: var(--text); padding: 9px 10px; font-size: 14px; outline: none; }
+/* 메모리 관리는 설정 시트 위에 겹쳐 열린다 */
+#memorySheet { z-index: 55; }
 
 /* ── 토스트 ── */
 .toast {
