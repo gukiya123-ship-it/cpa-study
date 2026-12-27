@@ -1,12 +1,11 @@
-/* CPA 풀이 PWA 서비스 워커 v1.2.7 — 앱 껍데기·CDN 라이브러리만 캐시하고 AI API는 절대 캐시하지 않는다 */
-const VERSION = 'v1.2.7'; // 캐시 이름은 'cpa-study-v1.2.7'
+/* CPA 풀이 PWA 서비스 워커 v1.3.0 — 앱 껍데기·CDN 라이브러리만 캐시하고 AI API는 절대 캐시하지 않는다 */
+const VERSION = 'v1.3.0'; // 캐시 이름은 'cpa-study-v1.3.0'
 const CACHE = 'cpa-study-' + VERSION;
 const SHELL = [
   './',
   './index.html',
-  './styles.css?v=1.2.7',
-  './app.js?v=1.2.7',
-  './data.js?v=1.2.7',
+  './styles.css?v=1.3.0',
+  './app.js?v=1.3.0',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
@@ -28,7 +27,6 @@ self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE).then(async cache => {
       await cache.addAll(SHELL);
-      // CDN 라이브러리는 실패해도 설치는 계속 (다음 요청 때 채워짐)
       await Promise.allSettled(CDN_PRECACHE.map(u => cache.add(new Request(u, { mode: 'cors' }))));
       await self.skipWaiting();
     })
@@ -52,12 +50,12 @@ self.addEventListener('fetch', event => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // 같은 출처: 페이지는 네트워크 우선(업데이트 반영), 자산은 캐시 우선 + 백그라운드 갱신
+  // 같은 출처: 페이지는 항상 네트워크(캐시 금지) → 실패 시에만 캐시 폴백, 자산은 캐시 우선 + 백그라운드 갱신
   if (url.origin === self.location.origin) {
     if (req.mode === 'navigate') {
       event.respondWith(
-        fetch(req)
-          .then(res => { cachePut(req, res.clone()); return res; })
+        fetch(req, { cache: 'no-store' })
+          .then(res => { cachePut('./index.html', res.clone()); return res; })
           .catch(() => caches.match('./index.html').then(hit => hit || caches.match('./')))
       );
       return;
@@ -74,7 +72,7 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // CDN 라이브러리·폰트: 캐시 우선
+  // CDN 라이브러리: 캐시 우선
   if (CDN_HOSTS.indexOf(url.hostname) !== -1) {
     event.respondWith(
       caches.match(req).then(hit => hit || fetch(req).then(res => {
@@ -83,5 +81,5 @@ self.addEventListener('fetch', event => {
       }))
     );
   }
-  // AI API(OpenLux 등)와 그 밖의 외부 요청은 건드리지 않는다
+  // API 등 외부 요청은 건드리지 않는다
 });
