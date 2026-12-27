@@ -28,7 +28,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
-<link rel="stylesheet" href="./styles.css?v=1.3.4">
+<link rel="stylesheet" href="./styles.css?v=1.3.5">
 </head>
 <body>
 <div class="app" id="app">
@@ -190,7 +190,7 @@
     </div>
     <div class="field">
       <label for="projInstr">프로젝트 지침 (선택)</label>
-      <textarea id="projInstr" rows="3" placeholder="비워 두면 이 프로젝트 대화도 기본처럼 시스템 지침 없이 전송돼"></textarea>
+      <textarea id="projInstr" rows="3" placeholder="비워 두면 이 프로젝트만의 추가 지침 없음"></textarea>
     </div>
     <div class="field">
       <label>참고 파일 (선택)</label>
@@ -210,7 +210,7 @@
       <button class="btn" id="projSave" type="button">저장</button>
       <button class="btn danger" id="projDelete" type="button">프로젝트 삭제</button>
     </div>
-    <p class="sheet-note">지침을 입력하면 이 프로젝트 대화에만 system 메시지로 전달돼요. 비워 두면 지금까지처럼 system 없이 쌩으로 전송돼요.</p>
+    <p class="sheet-note">지침을 입력하면 이 프로젝트 대화에만 system 메시지로 추가로 붙어요. 비워 두면 이 프로젝트만의 추가 지침 없이 전송돼요(강사 프롬프트·맞춤형 지침·메모리는 그대로 적용).</p>
   </section>
 </div>
 
@@ -299,8 +299,17 @@
       <input id="setBase" type="url" placeholder="https://api.unorouter.com/v1" autocomplete="off" spellcheck="false">
     </div>
     <div class="field">
+      <label>프롬프트 모드</label>
+      <div class="seg" id="promptModeSeg" role="group" aria-label="프롬프트 모드">
+        <button type="button" data-promptmode="instructor" class="active">강사(기본)</button>
+        <button type="button" data-promptmode="raw">쌩(없음)</button>
+      </div>
+      <button class="btn small prompt-preview-btn" id="btnPromptPreview" type="button">강사 프롬프트 원문 보기</button>
+      <p class="field-hint" id="promptModeHint">강사(기본): CPA 2차 전문 강사 통합 프롬프트 22개 항목 원문(9,441자)을 매 요청에 system으로 보내요.</p>
+    </div>
+    <div class="field">
       <label for="setInstr">맞춤형 지침 (개인 맞춤 설정)</label>
-      <textarea id="setInstr" rows="3" placeholder="비워 두면 system 지침 없이 쌩 전송. 예: 항상 한국어로, 계산 과정은 표로 정리"></textarea>
+      <textarea id="setInstr" rows="3" placeholder="추가로 원하는 지침을 적으면 강사 프롬프트 뒤에 붙어. 예: 항상 한국어로, 계산 과정은 표로 정리"></textarea>
     </div>
     <div class="field">
       <label>모델</label>
@@ -343,7 +352,23 @@
     </div>
     <button class="btn danger" id="btnClearAll" type="button">대화 기록 모두 지우기</button>
     <p class="sheet-note">키는 이 기기 브라우저(localStorage)에만 저장돼요. 서버·GitHub에는 올라가지 않아요.</p>
-    <p class="sheet-ver" id="sheetVer">CPA 풀이 v1.3.4</p>
+    <p class="sheet-ver" id="sheetVer">CPA 풀이 v1.3.5</p>
+  </section>
+</div>
+
+<!-- 강사 프롬프트 원문 시트 (설정 위에 겹쳐서 연다) -->
+<div class="sheet-wrap" id="promptSheet" hidden>
+  <div class="sheet-backdrop" data-close="prompt"></div>
+  <section class="sheet prompt-sheet" role="dialog" aria-label="강사 프롬프트 원문">
+    <div class="sheet-handle"></div>
+    <h3>강사 프롬프트 원문</h3>
+    <p class="sheet-note prompt-info" id="promptInfo"></p>
+    <pre class="prompt-text" id="promptText" tabindex="0"></pre>
+    <div class="sheet-btn-row">
+      <button class="btn small" id="btnPromptCopy" type="button">원문 복사</button>
+      <button class="btn small" id="btnPromptRestore" type="button">강사(기본)로 복원</button>
+      <button class="btn small" id="btnPromptClose" type="button">닫기</button>
+    </div>
   </section>
 </div>
 
@@ -371,6 +396,6 @@
 
 <script defer src="https://cdn.jsdelivr.net/npm/marked@18.4.4/lib/marked.umd.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
-<script defer src="./app.js?v=1.3.4"></script>
+<script defer src="./app.js?v=1.3.5"></script>
 </body>
 </html>

@@ -1,11 +1,11 @@
-/* CPA 풀이 PWA 서비스 워커 v1.3.4 — 앱 껍데기·CDN 라이브러리만 캐시하고 AI API는 절대 캐시하지 않는다 */
-const VERSION = 'v1.3.4'; // 캐시 이름은 'cpa-study-v1.3.4'
+/* CPA 풀이 PWA 서비스 워커 v1.3.5 — 앱 껍데기·CDN 라이브러리만 캐시하고 AI API는 절대 캐시하지 않는다 */
+const VERSION = 'v1.3.5'; // 캐시 이름은 'cpa-study-v1.3.5'
 const CACHE = 'cpa-study-' + VERSION;
 const SHELL = [
   './',
   './index.html',
-  './styles.css?v=1.3.4',
-  './app.js?v=1.3.4',
+  './styles.css?v=1.3.5',
+  './app.js?v=1.3.5',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',

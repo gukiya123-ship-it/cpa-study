@@ -1,4 +1,4 @@
-/* CPA 풀이 v1.3.4 — GPT 앱 스타일 (검정 배경 · 흰 글씨) */
+/* CPA 풀이 v1.3.5 — GPT 앱 스타일 (검정 배경 · 흰 글씨) */
 :root {
   --bg: #000000;
   --surface: #212121;
@@ -512,6 +512,19 @@ html[data-theme="light"] .temp-row { border-bottom-color: rgba(0, 0, 0, .09); }
 
 /* 메모리 관리는 설정 시트 위에 겹쳐 열린다 */
 #memorySheet { z-index: 55; }
+
+/* v1.3.5: 프롬프트 모드 · 강사 프롬프트 원문 시트(설정 위에 겹쳐 열린다) */
+#promptSheet { z-index: 56; }
+.prompt-preview-btn { margin-top: 8px; width: 100%; }
+.prompt-info { margin: 0 0 10px; }
+#promptSheet .sheet-btn-row .btn { padding: 10px 6px; font-size: 13px; white-space: nowrap; }
+#promptSheet .sheet-btn-row .btn:nth-child(2) { flex: 1.55 1 0; }
+.prompt-text {
+  margin: 0 0 4px; max-height: 52dvh; overflow: auto; -webkit-overflow-scrolling: touch;
+  padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--bg);
+  color: var(--text-2); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+}
 
 /* ── 토스트 ── */
 .toast {

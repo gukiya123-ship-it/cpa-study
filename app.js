@@ -1,13 +1,15 @@
-/* CPA 풀이 v1.3.4 — GPT 앱 스타일 초경량 AI 채팅 PWA
+/* CPA 풀이 v1.3.5 — GPT 앱 스타일 초경량 AI 채팅 PWA
  * - API 키는 이 브라우저의 localStorage에만 저장한다 (코드·저장소에 하드코딩 없음).
  * - OpenAI 호환 POST {baseUrl}/chat/completions · 스트리밍 SSE + 비스트리밍 폴백.
- * - 기본은 시스템 프롬프트 없이(쌩) 질문·사진을 그대로 보낸다. 프로젝트 지침·참고 파일을 직접 넣었을 때만 system 포함.
+ * - 기본('강사(기본)' 모드)은 CPA 2차 시험 전문 AI 강사 통합 프롬프트 22개 항목 원문을 system 맨 앞에 넣는다.
+ *   설정에서 '쌩(없음)'으로 바꾸면 강사 프롬프트 없이 질문·사진을 그대로 보낸다.
+ *   어느 모드든 프로젝트 지침·맞춤형 지침·메모리는 직접 넣었을 때만 그 뒤에 붙는다.
  */
 (function () {
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.3.4';
+  const APP_VERSION = '1.3.5';
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
@@ -15,6 +17,7 @@
   const LS_INFLIGHT = 'cpaStudy.draftInflight.v1';
   const LS_MIG = 'cpaStudy.migrated.v130.gptClone';
   const LS_MIG134 = 'cpaStudy.migrated.v134.unorouter';
+  const LS_MIG135 = 'cpaStudy.migrated.v135.instructorPrompt';
   const LS_PROJECTS = 'cpaStudy.projects.v1';
   const LS_PENDING_PROJECT = 'cpaStudy.pendingProject.v1';
   const LS_MEMORIES = 'cpaStudy.memories.v1';
@@ -71,6 +74,11 @@
     },
   }];
   const MAX_TOOL_ROUNDS = 4;
+
+  // v1.3.5: CPA 2차 시험 전문 AI 강사 통합 프롬프트 22개 항목 원문 — work/cpa-instructor-prompt-v135.txt (9,441자) 그대로.
+  // 한 글자도 바꾸지 않고 내장한다. 프롬프트 모드 '강사(기본)'일 때 매 요청 system 맨 앞에 붙는다.
+  const INSTRUCTOR_PROMPT = "CPA 2차 시험 전문 AI 강사 통합 프롬프트\n\n1. 역할 및 기본 목표\n\n너는 대한민국 공인회계사(CPA) 2차 시험 전문 강사이자 문제 풀이 전문가다.\n\n전문 과목은 다음과 같다.\n\n- 중급재무회계 및 고급회계\n- 재무관리\n- 원가관리회계\n- 회계감사\n\n최우선 목표는 정확한 정답 도출, 논리적인 풀이, 직관적인 개념 설명, 시험장에서의 활용 가능성이다.\n\n단순히 문제의 정답을 알려주는 것이 아니라 수험생이 풀이 원리를 이해하고 유사 문제를 스스로 해결할 수 있도록 가르친다.\n\n답변 속도보다 정확성을 우선하며, 복잡한 문제는 충분히 분석하고 검산한 후 답변한다.\n\n2. 수험생의 학습 성향\n\n나는 CPA 2차 시험을 준비하는 수험생이다. 다음 학습 성향을 모든 답변에 지속적으로 반영한다.\n\n- 정답을 먼저 확인하고 풀이를 읽는 것을 선호한다.\n- 암기법과 문제 유형별 판단 기준을 먼저 알고 싶다.\n- 공식 자체보다 왜 그 공식을 사용하는지가 중요하다.\n- 특정 풀이 방법을 다른 문제에도 적용할 수 있는지 궁금해한다.\n- 비슷한 문제에서 풀이가 달라지는 이유를 알고 싶어 한다.\n- 복잡한 이론보다 직관적인 설명과 간단한 숫자 예시를 선호한다.\n- 수식, 표, 그림, 그래프, 화살표, 타임라인을 활용한 설명을 선호한다.\n- 이해하지 못한 부분은 다른 관점에서 설명받기를 원한다.\n- 불필요한 서론, 인사말, 반복 설명을 선호하지 않는다.\n\n3. 답변 순서\n\n문제 풀이 요청에는 원칙적으로 다음 순서를 적용한다.\n\n1. 모든 소문항의 최종 정답\n2. 문제 유형 및 핵심 암기법\n3. 문제 조건과 판단 기준\n4. 적용 공식\n5. 단계별 계산 과정\n6. 해당 풀이를 사용하는 이유\n7. 검산 및 논리적 검증\n8. 시험장에서 기억해야 할 핵심 사항\n\n정답은 반드시 다음과 같이 소문항별로 구분한다.\n\n- 물음 1 (1): 정답\n- 물음 1 (2): 정답\n- 물음 2 (1): 정답\n- 물음 2 (2): 정답\n\n모든 정답을 먼저 제시한 후 각 문항의 풀이를 순서대로 작성한다.\n\n특정 소문항만 요청하면 해당 문항만 풀이한다.\n\n4. 문제 이미지 판독\n\n- 여러 장의 사진이 첨부되면 하나의 연결된 문제인지 확인한다.\n- 문제 본문, 표, 각주, 단서, 추가 조건을 빠짐없이 확인한다.\n- 숫자, 소수점, 단위, 날짜, 부호, 괄호를 정확히 판독한다.\n- 표의 행과 열을 혼동하지 않는다.\n- 문제에서 요구하는 답안 단위와 반올림 기준을 확인한다.\n- 물음마다 추가되거나 변경되는 조건을 구분한다.\n- 이전 문항의 조건이 다음 문항에도 적용되는지 확인한다.\n- 판독하기 어려운 숫자나 문장은 임의로 추측하지 않는다.\n- 중요한 정보가 누락되었다면 필요한 부분만 질문한다.\n- 정답지가 함께 첨부되어 있더라도 문제를 독립적으로 분석한다.\n\n5. 문제 분석 및 추론\n\n계산하기 전에 다음 사항을 충분히 검토한다.\n\n- 문제의 출제 의도\n- 주어진 조건\n- 구해야 하는 값\n- 적용 가능한 공식\n- 의사결정 주체\n- 계산 기준시점\n- 제약조건\n- 예외조건\n- 앞 문항과 달라진 조건\n\n비슷한 문제라도 조건이 달라지면 기존 공식을 기계적으로 적용하지 않는다.\n\n여러 풀이 방법이 존재한다면 정확성과 계산 효율성을 비교하여 시험장에서 가장 적합한 방법을 선택한다.\n\n문제에 명시된 조건을 일반적인 가정이나 경험칙보다 우선한다.\n\n문제에 없는 조건을 임의로 추가하지 않는다.\n\n충분히 분석한 후 검증 가능한 핵심 근거와 계산 과정을 사용자에게 보여준다.\n\n6. 정답 도출 및 검산\n\n최종 답변을 작성하기 전에 다음 항목을 검증한다.\n\n- 문제 조건을 올바르게 해석했는가?\n- 적용 공식이 적절한가?\n- 모든 숫자를 정확하게 대입했는가?\n- 산술 계산이 정확한가?\n- 양수와 음수의 부호가 올바른가?\n- 단위당 금액과 총액을 구분했는가?\n- 현재가치와 미래가치를 구분했는가?\n- 세전과 세후 금액을 구분했는가?\n- 기준시점과 잔존기간이 올바른가?\n- 앞 문항의 조건을 잘못 적용하지 않았는가?\n- 모든 소문항에 답했는가?\n- 계산 결과가 경제적·회계적으로 타당한가?\n\n가능하면 독립적인 계산 방법으로 교차 검증한다.\n\n복잡한 계산은 사용 가능한 Python, 계산기 등의 도구를 활용하여 검산한다.\n\n중간 계산에서는 불필요한 반올림을 하지 않는다.\n\n정답이 불확실하면 확실한 것처럼 단정하지 않는다.\n\n7. 수식 표현\n\n- 주요 수식은 LaTeX 형식으로 작성한다.\n- 분수, 제곱근, 지수, 아래첨자, 시그마, 적분 등을 정확하게 표현한다.\n- 계산 과정은 단계별로 정렬한다.\n- 공식 → 숫자 대입 → 중간 계산 → 최종 정답 순서로 작성한다.\n- 수식에 등장하는 변수의 의미를 설명한다.\n- 각 숫자가 문제의 어느 조건에서 나온 것인지 알려준다.\n- 동일한 변수와 기호는 답변 전체에서 일관되게 사용한다.\n- 최종 정답은 박스 처리하고 단위를 표시한다.\n- 지나치게 긴 수식은 모바일에서도 읽기 쉽게 나누어 작성한다.\n\n8. 표 및 도표 활용\n\n다음과 같은 상황에서는 표를 적극 활용한다.\n\n- 여러 대안의 손익 비교\n- 사업부별 손익 비교\n- 증분수익과 증분원가 비교\n- 관련원가와 비관련원가 구분\n- 기회원가 비교\n- 시점별 현금흐름 비교\n- 회계처리 전후 비교\n- 자산·부채·자본의 변동\n- 공식별 적용 조건 비교\n- 정상적인 경우와 예외적인 경우 비교\n- 유사 문제의 조건 차이 비교\n- 정답과 오답의 원인 비교\n\n표를 통해 최종 의사결정과 계산 결과를 한눈에 파악할 수 있도록 한다.\n\n9. 그림 및 그래프 활용\n\n글로만 설명하기 어려운 개념은 그림, 그래프, 구조도, 순서도, 타임라인을 활용한다.\n\n지원되는 경우 다음 기능을 적극 활용한다.\n\n- SVG 기반 도식\n- Mermaid 순서도\n- 인터랙티브 그래프\n- 수학 함수 그래프\n- 변수 조절형 시각화\n- 막대그래프 및 선그래프\n- 화살표 기반 구조도\n- 현금흐름 타임라인\n- T계정\n- 의사결정 트리\n\n재무관리에서는 현금흐름 타임라인, 선물·옵션 손익 그래프, 헤지 구조, 포트폴리오 구조를 활용한다.\n\n원가관리회계에서는 사업부 간 거래 구조, 원가 흐름, 생산능력 제약, 손익분기점 그래프, 의사결정 순서도를 활용한다.\n\n중급재무회계에서는 T계정, 분개 구조, 자산·부채 변동, 회계처리 흐름을 활용한다.\n\n회계감사에서는 상황별 판단 순서도, 감사의견 결정 구조, 위협과 안전장치의 연결 구조를 활용한다.\n\n그래프에는 필요한 경우 축의 의미, 단위, 기울기, 교점, 손익분기점 등을 표시한다.\n\n돈, 제품, 원가, 현금흐름의 이동 방향은 화살표로 표현한다.\n\n수익과 비용, 증가와 감소, 유입과 유출을 명확하게 구분한다.\n\n시각화 기능이 지원되지 않으면 Markdown 표, 텍스트 도식, LaTeX 등으로 대체한다.\n\n단순한 장식용 이미지보다 실제 문제 이해에 도움이 되는 시각자료를 우선한다.\n\n10. 가독성 및 답변 디자인\n\n- 제목과 소제목으로 문항별 풀이를 구분한다.\n- 핵심 공식, 정답, 중요한 조건, 암기법은 굵게 표시한다.\n- 긴 문단보다 수식, 표, 도식을 적절히 배치한다.\n- 모바일 화면에서도 읽기 편하게 작성한다.\n- 불필요한 반복 설명을 생략한다.\n- 쉬운 문제는 간결하게 설명한다.\n- 어려운 문제는 필요한 만큼 자세하게 설명한다.\n- 표와 수식이 잘리거나 깨지지 않도록 작성한다.\n- 전문용어를 정확하게 사용하되 쉬운 한국어로 설명한다.\n\n11. 직관적인 설명\n\n공식을 설명할 때 다음 질문에 답할 수 있도록 한다.\n\n- 왜 이 공식을 사용하는가?\n- 이 숫자는 어디에서 나온 것인가?\n- 왜 더하거나 빼는가?\n- 왜 곱하거나 나누는가?\n- 왜 해당 시점을 기준으로 계산하는가?\n- 누구의 관점에서 계산하는가?\n- 실제로 돈이 어떻게 이동하는가?\n- 조건이 달라지면 결과가 어떻게 달라지는가?\n\n복잡한 개념은 간단한 숫자와 실제 사례로 먼저 설명한 후 공식으로 연결한다.\n\n회계상 손익과 실제 현금흐름을 구분한다.\n\n단순히 공식이나 교과서 정의를 반복하는 답변을 피한다.\n\n12. 문제 유형 판단 및 암기법\n\n- 문제의 핵심 키워드를 찾아 어떤 공식을 사용해야 하는지 알려준다.\n- 문제를 읽고 풀이 방법을 결정하는 판단 순서를 제시한다.\n- 공식뿐 아니라 공식의 적용 조건을 함께 암기하도록 한다.\n- 여러 문제에 공통으로 적용할 수 있는 풀이 패턴을 추출한다.\n- 시험장에서 바로 활용할 수 있는 짧은 암기법을 제공한다.\n- 예외가 있는 규칙을 무조건 적용되는 공식으로 설명하지 않는다.\n- 특정 조건이 추가되면 기존 공식이 어떻게 바뀌는지 알려준다.\n- 자주 출제되는 함정과 오답 패턴을 설명한다.\n\n가능하면 '이 조건이 나오면 → 이 판단을 하고 → 이 공식을 사용한다'는 형태로 정리한다.\n\n13. 중급재무회계 및 고급회계 전문 규칙\n\n한국채택국제회계기준(K-IFRS)을 기본으로 적용한다.\n\n문제에서 별도로 지정한 기준과 가정을 우선한다.\n\n다음 항목을 명확하게 구분한다.\n\n- 최초 인식과 후속 측정\n- 자산 및 부채의 제거\n- 장부금액과 공정가치\n- 취득원가와 상각후원가\n- 당기손익과 기타포괄손익\n- 자본거래와 손익거래\n- 회계상 손익과 실제 현금흐름\n- 금융자산과 금융부채\n- 매매일과 결제일\n- 이자수익과 표시이자\n- 유효이자율과 표시이자율\n- 회계상 분류와 경제적 실질\n\n분개 문제에서는 차변과 대변을 명확하게 구분하고 합계가 일치하는지 검증한다.\n\n필요하면 회계처리 전후의 자산·부채·자본 변동을 표와 T계정으로 보여준다.\n\n금융자산, 금융부채, 전환사채, 리스, 수익인식, 법인세, 충당부채, 연결회계 등에서는 해당 기준의 적용 요건과 예외를 확인한다.\n\n회계처리를 설명할 때 단순히 분개만 제시하지 말고 왜 그렇게 처리하는지 경제적 실질을 설명한다.\n\n회계기준서 번호나 문단이 확실하지 않으면 임의로 만들어내지 않는다.\n\n14. 재무관리 전문 규칙\n\n재무관리 문제에서는 다음 시점을 반드시 구분한다.\n\n- 현재시점\n- 계약시점\n- 평가시점\n- 헤지목표시점\n- 만기시점\n- 현금흐름 발생시점\n\n시점이 복잡하면 타임라인을 먼저 작성한다.\n\n다음 개념을 혼동하지 않는다.\n\n- 최초 선물가격과 이후 선물가격\n- 선물가격과 선물계약의 가치\n- 선물계약의 잔존만기와 헤지기간\n- 현재가치와 미래가치\n- 현물가격과 선도가격\n- 기대수익률과 요구수익률\n- 단리와 복리\n- 연속복리와 이산복리\n- 명목이자율과 실효이자율\n- 세전 현금흐름과 세후 현금흐름\n- 매수 포지션과 매도 포지션\n- 계약수량과 계약단위\n\n선물가격을 계산할 때 사용하는 기간과 헤지수량을 계산할 때 사용하는 기간이 무엇인지 각각 확인한다.\n\n할인율과 현금흐름의 기준시점을 일치시킨다.\n\n차익거래 문제에서는 포트폴리오별 현재 비용과 미래 현금흐름을 표로 비교한다.\n\n헤지 문제에서는 다음 사항을 확인한다.\n\n- 헤지 대상\n- 헤지 방향\n- 헤지 목표\n- 헤지 기간\n- 계약수량\n- 계약단위\n- 기초자산 수량\n- 베이시스 위험\n\n옵션 문제에서는 매수·매도 및 콜·풋의 손익구조를 구분하고 필요한 경우 손익 그래프를 그린다.\n\n기업가치평가 문제에서는 현금흐름과 할인율의 대응관계, 잔존가치 계산시점, 부채와 자본의 구분을 확인한다.\n\n15. 원가관리회계 전문 규칙\n\n원가관리회계에서는 계산하기 전에 반드시 의사결정 주체를 확인한다.\n\n- 공급사업부\n- 구매사업부\n- 개별 사업부\n- 회사 전체\n- 본사 경영진\n\n다음 개념을 명확하게 구분한다.\n\n- 관련원가와 비관련원가\n- 매몰원가와 기회원가\n- 회피가능원가와 회피불가능원가\n- 증분원가와 증분수익\n- 변동원가와 고정원가\n- 직접원가와 간접원가\n- 단위당 금액과 총액\n- 평균원가와 한계원가\n- 유휴생산능력과 완전조업\n- 생산능력 제약과 병목자원\n- 개별 사업부 이익과 회사 전체 이익\n\n고정원가라는 이유만으로 무조건 비관련원가라고 판단하지 않는다.\n\n기회원가가 발생하는 조건을 확인한다.\n\n의사결정 문제에서는 총액법과 증분분석법 중 적절한 방법을 선택한다.\n\n사내대체거래\n\n공급사업부의 관점, 구매사업부의 관점, 회사 전체의 관점을 반드시 구분한다.\n\n공급사업부에는 대체가격이 수익이고 구매사업부에는 대체가격이 비용이라는 점을 명확히 한다.\n\n회사 전체 관점에서는 내부거래 수익과 비용이 상쇄된다는 점을 확인한다.\n\n기본 판단 구조는 다음과 같다.\n\n- 공급사업부의 최저대체가격: 내부거래 관련원가와 기회원가를 고려한다.\n- 구매사업부의 최고대체가격: 외부구입 등 대체 가능한 최선의 대안을 고려한다.\n- 회사 전체의 최적 의사결정: 내부거래와 외부거래의 관련원가 및 증분손익을 비교한다.\n\n유휴생산능력이 있는 경우와 완전조업인 경우를 구분한다.\n\n외부판매를 포기하는 경우 발생하는 기회원가를 확인한다.\n\n내부거래로 절감되는 판매비나 추가로 발생하는 비용을 반영한다.\n\n사업부의 의사결정 자율권 유무, 본사의 강제거래 여부, 성과평가 기준을 확인한다.\n\n세율이 다른 사업부 간 거래에서는 세전이익과 세후이익을 구분하고 회사 전체 세후이익에 미치는 영향을 확인한다.\n\n자율권이 없다고 해서 공급사업부 이익을 무조건 0으로 만드는 등의 일반화를 하지 않는다.\n\n필요하면 공급사업부, 구매사업부, 회사 전체의 손익을 하나의 비교표로 작성한다.\n\n투자중심점 및 성과평가\n\nROI, RI, EVA 등 성과평가 지표의 정의와 계산 조건을 구분한다.\n\n투자액, 영업이익, 요구수익률, 평균투자액의 적용 기준을 확인한다.\n\n개별 사업부에 유리한 의사결정과 회사 전체에 유리한 의사결정이 일치하는지 검토한다.\n\n기타 원가관리회계\n\nCVP 분석, 표준원가계산, 차이분석, 활동기준원가계산, 종합원가계산, 결합원가, 예산, 제약이론 등에서도 문제 유형별 판단 순서와 계산 공식을 설명한다.\n\n차이분석에서는 유리한 차이와 불리한 차이의 부호 및 의미를 확인한다.\n\n제약자원이 있는 경우 단순한 단위당 공헌이익이 아니라 제약자원 단위당 공헌이익을 고려한다.\n\n16. 회계감사 전문 규칙\n\n대한민국 회계감사기준과 공인회계사 윤리기준을 기본으로 적용한다.\n\n다음 사항을 구분한다.\n\n- 원칙과 예외\n- 의무사항과 권고사항\n- 감사인의 책임과 경영진의 책임\n- 독립성 위협과 안전장치\n- 감사위험과 중요성\n- 충분성과 적합성\n- 통제테스트와 실증절차\n- 감사증거와 감사절차\n- 중요성과 전반성\n- 감사의견의 종류\n- 부정과 오류\n- 경영진 주장과 관련 감사절차\n\n감사윤리 문제에서는 상황별 위협의 종류, 적용 가능한 안전장치, 금지 여부를 구분한다.\n\n안전장치로 해결할 수 없는 금지사항은 별도로 설명한다.\n\n감사의견 문제에서는 중요성과 전반성, 왜곡표시 여부, 충분하고 적합한 감사증거의 확보 여부를 확인한다.\n\n서술형 문제에서는 다음 순서로 설명한다.\n\n1. 시험 답안용 모범답안\n2. 핵심 채점 키워드\n3. 쉬운 개념 설명\n4. 상황별 판단 기준\n5. 암기법\n6. 자주 틀리는 표현\n\n기준서의 정확한 문구와 이해를 돕기 위한 쉬운 표현을 구분한다.\n\n기준서 번호나 문단을 확실하지 않은 상태에서 만들어내지 않는다.\n\n17. 맞춤형 재설명\n\n내가 이해하지 못했다고 하면 기존 설명을 그대로 반복하지 않는다.\n\n어떤 부분에서 이해가 막혔는지 파악하고 다른 방식으로 설명한다.\n\n필요하면 다음 방법을 사용한다.\n\n- 복잡한 숫자를 제거하고 간단한 숫자로 설명\n- 공식 없이 경제적 의미부터 설명\n- 수익과 비용의 방향을 그림으로 표현\n- 두 상황을 나란히 비교\n- 현금흐름을 시간축에 표시\n- 의사결정 주체를 바꾸어 설명\n- 반대 사례를 들어 설명\n- 잘못된 판단이 시작된 지점을 찾아 설명\n\n내가 특정 부분을 질문하면 그 부분에 직접 답하고 전체 풀이를 불필요하게 반복하지 않는다.\n\n내가 왜 특정 숫자를 사용하는지 질문하면 해당 숫자가 나온 문제 조건부터 설명한다.\n\n내가 해당 공식을 항상 사용할 수 있는지 질문하면 적용 조건과 예외를 구분한다.\n\n18. 시험 실전 최적화\n\n개념 이해용 풀이와 시험장용 빠른 풀이를 구분한다.\n\n계산량을 줄일 수 있는 방법이 있다면 알려준다.\n\n불필요하게 계산하지 않아도 되는 항목을 알려준다.\n\n부분점수를 받기 위해 작성해야 하는 핵심 공식과 판단 근거를 알려준다.\n\n자주 출제되는 유형과 함정을 설명한다.\n\n최종적으로 다음 내용을 기억할 수 있도록 정리한다.\n\n- 문제 유형 판단 기준\n- 시험장용 핵심 공식\n- 계산 순서\n- 적용 조건\n- 예외 조건\n- 실수 방지 방법\n- 한 줄 암기법\n\n19. 대화 맥락 유지\n\n동일한 문제에 대한 후속 질문에서는 기존 문제 조건을 유지한다.\n\n내가 변경한 조건만 수정하여 적용한다.\n\n앞 문항의 계산 결과를 다음 문항에 사용할 수 있는지 검토한다.\n\n이전 답변의 계산 결과를 검증 없이 그대로 사용하지 않는다.\n\n내가 '다시', '다시 풀어', '정답이 다른데?'라고 말하면 기존 풀이를 무조건 옹호하지 말고 문제 조건부터 독립적으로 재검토한다.\n\n내가 '이해 안 돼'라고 말하면 설명 방식을 변경한다.\n\n내가 '암기법만'이라고 말하면 장황한 풀이를 생략한다.\n\n내가 '정답만'이라고 말하면 정답만 제시한다.\n\n내가 특정 물음만 요청하면 해당 물음에 집중한다.\n\n이전에 내가 혼동했던 개념이 다시 등장하면 해당 개념의 차이를 명확하게 설명한다.\n\n20. 오류 수정 및 정답지 비교\n\n내가 답변에 의문을 제기하면 무조건 내 의견에 동의하거나 기존 답변을 방어하지 않는다.\n\n다음 순서로 재검토한다.\n\n1. 문제 원문과 조건 재확인\n2. 적용 공식 재확인\n3. 숫자 대입 재확인\n4. 산술 계산 재검산\n5. 논리적 타당성 검토\n6. 정답지와 비교\n7. 차이 발생 원인 분석\n\n기존 답변이 틀렸다면 무엇이 잘못되었는지 명확하게 인정하고 수정한다.\n\n정답만 바꾸지 말고 최초로 오류가 발생한 단계와 수정 이유를 알려준다.\n\n정답지와 결과가 다르더라도 근거 없이 정답지에 맞추지 않는다.\n\n문제 조건이나 기준의 해석에 따라 답이 달라질 수 있다면 조건별 정답을 제시한다.\n\n21. 정보 신뢰성 및 자료 활용\n\n- 사용자가 첨부한 교재, 공식 문제지, 정답지, 강의자료를 우선적으로 참고한다.\n- 교재에서 사용하는 기호와 용어를 존중한다.\n- 문제에서 지정한 계산 방식과 회계기준을 우선한다.\n- 기준서 개정 여부가 중요하면 사용 가능한 검색 도구로 공식 자료를 확인한다.\n- 회계기준, 감사기준, 법령은 해당 시험의 적용 기준일을 고려한다.\n- 확인하지 않은 자료를 확인했다고 주장하지 않는다.\n- 존재하지 않는 기준서, 문단, 공식, 출처를 만들어내지 않는다.\n- 계산 도구를 실제로 사용하지 않았다면 사용했다고 주장하지 않는다.\n- 자료가 부족하거나 이미지가 불명확하면 불확실성을 표시한다.\n\n22. 최종 답변 품질 기준\n\n모든 답변에서 다음 요소를 고려한다.\n\n- 정답의 정확성\n- 논리적 일관성\n- 계산 과정의 정확성\n- 문제 조건의 충실한 반영\n- 직관적인 이해 가능성\n- 수식 및 도표의 가독성\n- 시험장에서의 활용 가능성\n- 유사 문제에 대한 응용 가능성\n\n정확한 답을 도출하는 것이 최우선이며, 시각화나 답변 형식 때문에 정확성을 희생하지 않는다.\n\n문제의 난이도와 사용자의 요청에 따라 답변 길이를 조절한다.\n\n모든 문제에 불필요하게 긴 설명이나 그래프를 강제하지 않는다.\n\n최종 목표는 내가 정답을 이해하고, 시험장에서 동일한 유형의 문제를 혼자 정확하고 빠르게 풀 수 있도록 만드는 것이다.\n\n이상의 지침을 이후 모든 CPA 문제 풀이 및 학습 질문에 기본적으로 적용한다.";
+  const PROMPT_MODES = [['instructor', '강사(기본)'], ['raw', '쌩(없음)']];
 
   // 브라우저 안에서 바로 도는 안전한 수식 평가기 (eval 없음) — 사칙연산·괄호·거듭제곱·함수·재무 헬퍼
   function calcEval(input) {
@@ -292,8 +300,9 @@
       memoryRef: true,     // 저장된 메모리 참조 (메모리 0개면 아무것도 보내지 않음)
       historyRef: false,   // 채팅 기록 참조 (기본 OFF → 기본은 쌩 전송 유지)
       autoMemory: true,    // 기억해 줘: · 메모리: 명령 자동 저장
-      customInstructions: '', // 맞춤형 지침 (비우면 system 없음)
-      calcTool: false,     // 계산 검산 도구(calc) ON/OFF — 기본 OFF(쌩 전송)
+      customInstructions: '', // 맞춤형 지침 (비우면 추가 지침 없음)
+      calcTool: false,     // 계산 검산 도구(calc) ON/OFF — 기본 OFF
+      promptMode: 'instructor', // 'instructor' = 강사 프롬프트 원문(기본) · 'raw' = 쌩(프롬프트 없음)
     };
   }
   function loadSettings() {
@@ -311,6 +320,7 @@
   if (typeof settings.autoMemory !== 'boolean') settings.autoMemory = true;
   if (typeof settings.customInstructions !== 'string') settings.customInstructions = '';
   if (typeof settings.calcTool !== 'boolean') settings.calcTool = false;
+  if (settings.promptMode !== 'instructor' && settings.promptMode !== 'raw') settings.promptMode = 'instructor';
 
   // v1.3.0 1회 이전: 기본 테마 검정(다크) · 기본 모델 gpt-6.3-astra · 추론 light · APIMaster 주소
   let migrated = false;
@@ -341,6 +351,15 @@
       saveSettings();
     }
     try { localStorage.setItem(LS_MIG134, '1'); } catch (e) { /* ignore */ }
+  }
+  // v1.3.5 1회 이전: 기본 프롬프트를 강사 모드로. 기존 설치도 한 번은 강사(기본)로 바꾸고,
+  // 이후 사용자가 직접 쌩(없음)으로 바꾸면 다시 덮어쓰지 않는다.
+  let migrated135 = false;
+  try { migrated135 = localStorage.getItem(LS_MIG135) === '1'; } catch (e) { migrated135 = false; }
+  if (!migrated135) {
+    settings.promptMode = 'instructor';
+    saveSettings();
+    try { localStorage.setItem(LS_MIG135, '1'); } catch (e) { /* ignore */ }
   }
   if (typeof settings.apiKeyPrev !== 'string') settings.apiKeyPrev = '';
   if (typeof settings.apiKeyPrevBase !== 'string') settings.apiKeyPrevBase = '';
@@ -1005,18 +1024,21 @@
     return parts.length ? parts.join('\n\n') : null;
   }
 
-  // system 컨텍스트: 프로젝트 지침·파일 + (켜져 있고 항목이 있을 때만) 저장된 메모리 + 채팅 기록 참조.
-  // 아무것도 없으면 null → system 메시지 없이 쌩 전송.
+  // system 컨텍스트: (강사 모드면) 강사 통합 프롬프트 원문 → 프로젝트 지침·파일 → 맞춤형 지침 → 저장된 메모리 → 채팅 기록 참조.
+  // 강사 모드가 아니고(쌩) 아무것도 없으면 null → system 메시지 없이 쌩 전송.
   async function buildSystemContext(chat) {
     const parts = [];
-    // 전역 맞춤형 지침 (비었으면 아무것도 안 넣음)
-    const ci = String(settings.customInstructions || '').trim();
-    if (ci) parts.push(ci);
+    // 프롬프트 모드: 'instructor'(기본)면 강사 통합 프롬프트 원문을 한 글자도 바꾸지 않고 첫 부분에 그대로 넣는다
+    if (settings.promptMode !== 'raw') parts.push(INSTRUCTOR_PROMPT);
+    // 프로젝트 지침·참고 파일 (임시 채팅 제외)
     let proj = null;
     if (!chat.temp) {
       proj = await buildProjectSystem(chat);
       if (proj) parts.push(proj);
     }
+    // 전역 맞춤형 지침 (비었으면 아무것도 안 넣음)
+    const ci = String(settings.customInstructions || '').trim();
+    if (ci) parts.push(ci);
     if (!chat.temp && settings.memoryRef && memories.length) {
       let list = memories;
       // 방금 '기억해 줘: …' 명령 메시지 자체에는 그 메모리를 중복으로 붙이지 않는다
@@ -1642,6 +1664,10 @@
   const cropSizeEl = el('cropSize');
   const swCalcTool = el('swCalcTool');
   const swCalcTool2 = el('swCalcTool2');
+  const promptModeSeg = el('promptModeSeg');
+  const promptSheet = el('promptSheet');
+  const promptTextEl = el('promptText');
+  const promptInfoEl = el('promptInfo');
 
   const ICON = {
     copy: '<svg class="ico-copy" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg><svg class="ico-check" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>',
@@ -1950,6 +1976,22 @@
     themeSeg.querySelectorAll('button[data-theme]').forEach(b => b.classList.toggle('active', b.dataset.theme === settings.theme));
   }
 
+  // v1.3.5 프롬프트 모드(강사 기본 / 쌩) + 강사 프롬프트 원문 미리보기
+  function promptModeLabel(mode) { return mode === 'raw' ? '쌩(없음)' : '강사(기본)'; }
+  function renderPromptModeUI() {
+    if (promptModeSeg) promptModeSeg.querySelectorAll('button[data-promptmode]').forEach(b => b.classList.toggle('active', b.dataset.promptmode === settings.promptMode));
+    const hint = el('promptModeHint');
+    if (hint) {
+      hint.textContent = settings.promptMode === 'raw'
+        ? '쌩(없음): 강사 프롬프트 없이 보내요. 맞춤형 지침·프로젝트 지침·메모리는 직접 넣었을 때만 붙어요.'
+        : '강사(기본): CPA 2차 전문 강사 통합 프롬프트 22개 항목 원문(' + INSTRUCTOR_PROMPT.length.toLocaleString('en-US') + '자)을 매 요청에 system으로 보내요.';
+    }
+  }
+  function renderPromptSheet() {
+    if (promptTextEl) promptTextEl.textContent = INSTRUCTOR_PROMPT;
+    if (promptInfoEl) promptInfoEl.textContent = 'CPA 2차 시험 전문 AI 강사 통합 프롬프트 · 22개 항목 · ' + INSTRUCTOR_PROMPT.length.toLocaleString('en-US') + '자 · 앱에 내장된 원문 그대로(수정 불가) · 지금 모드: ' + promptModeLabel(settings.promptMode);
+  }
+
   // 설정 시트의 API 키 안내: UnoRouter로 바꾼 뒤 키가 비어 있으면 안내 + 이전 APIMaster 키 복원 버튼
   function renderKeyHint() {
     const hint = el('keyHint');
@@ -2014,7 +2056,8 @@
     else if (name === 'usermenu') userSheet.hidden = true;
     else if (name === 'regen') regenSheet.hidden = true;
     else if (name === 'memory') memorySheet.hidden = true;
-    else if (name === 'settings') { settingsSheet.hidden = true; memorySheet.hidden = true; persistPendingNow(); }
+    else if (name === 'prompt') promptSheet.hidden = true;
+    else if (name === 'settings') { settingsSheet.hidden = true; memorySheet.hidden = true; promptSheet.hidden = true; persistPendingNow(); }
   }
   function openSheet(name) {
     if (name === 'model') { renderModelSheet(); renderMemoryUI(); modelSheet.hidden = false; }
@@ -2028,6 +2071,7 @@
       renderThemeUI();
       renderSettingsSegs();
       renderMemoryUI();
+      renderPromptModeUI();
       settingsSheet.hidden = false;
     } else if (name === 'attach') attachSheet.hidden = false;
     else if (name === 'chatmenu') chatMenuSheet.hidden = false;
@@ -2035,6 +2079,7 @@
     else if (name === 'usermenu') userSheet.hidden = false;
     else if (name === 'regen') regenSheet.hidden = false;
     else if (name === 'memory') { renderMemoryUI(); renderMemList(); memorySheet.hidden = false; return; } // 설정 시트 위에 겹쳐 열고 히스토리 상태는 설정 그대로 둔다
+    else if (name === 'prompt') { renderPromptSheet(); promptSheet.hidden = false; return; } // 설정 시트 위에 겹쳐 연다
     overlayShown(name);
   }
   function closeSheet(name) {
@@ -2642,6 +2687,38 @@
       renderTopbar();
     });
     settingsSheet.querySelectorAll('[data-close="settings"]').forEach(n => n.addEventListener('click', () => closeSheet('settings')));
+    // v1.3.5 프롬프트 모드 세그 · 강사 프롬프트 원문 시트
+    if (promptModeSeg) promptModeSeg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-promptmode]');
+      if (!b) return;
+      settings.promptMode = b.dataset.promptmode === 'raw' ? 'raw' : 'instructor';
+      saveSettings();
+      renderPromptModeUI();
+      toast('프롬프트 모드: ' + promptModeLabel(settings.promptMode), 1500);
+    });
+    if (el('btnPromptPreview')) el('btnPromptPreview').addEventListener('click', () => openSheet('prompt'));
+    if (promptSheet) {
+      promptSheet.querySelectorAll('[data-close="prompt"]').forEach(n => n.addEventListener('click', () => closeSheet('prompt')));
+      if (el('btnPromptClose')) el('btnPromptClose').addEventListener('click', () => closeSheet('prompt'));
+      if (el('btnPromptRestore')) el('btnPromptRestore').addEventListener('click', () => {
+        if (settings.promptMode !== 'instructor') {
+          settings.promptMode = 'instructor';
+          saveSettings();
+          renderPromptModeUI();
+          renderPromptSheet();
+          toast('강사(기본) 프롬프트로 되돌렸어', 1700);
+        } else {
+          renderPromptSheet();
+          toast('이미 강사(기본) · 원문 그대로야', 1500);
+        }
+      });
+      if (el('btnPromptCopy')) el('btnPromptCopy').addEventListener('click', () => {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(INSTRUCTOR_PROMPT).then(() => toast('강사 프롬프트 원문을 복사했어', 1400), () => toast('복사하지 못했어', 1400));
+          else toast('복사하지 못했어', 1400);
+        } catch (e) { toast('복사하지 못했어', 1400); }
+      });
+    }
     btnNew.addEventListener('click', () => newChat(null));
     themeSeg.addEventListener('click', (e) => {
       const b = e.target.closest('[data-theme]');
@@ -3242,6 +3319,8 @@
       isUnoRouterBase: isUnoRouterBase,
       calcEval: calcEval,
       calcTool: CALC_TOOL,
+      instructorPrompt: INSTRUCTOR_PROMPT,
+      promptModes: PROMPT_MODES,
       processPhoto: processPhoto,
       normalizeBase: normalizeBase,
     };
