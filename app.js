@@ -1,4 +1,4 @@
-/* CPA 풀이 v1.3.0 — GPT 앱 스타일 초경량 AI 채팅 PWA
+/* CPA 풀이 v1.3.1 — GPT 앱 스타일 초경량 AI 채팅 PWA
  * - API 키는 이 브라우저의 localStorage에만 저장한다 (코드·저장소에 하드코딩 없음).
  * - OpenAI 호환 POST {baseUrl}/chat/completions · 스트리밍 SSE + 비스트리밍 폴백.
  * - 시스템 프롬프트 없이(쌩) 질문·사진을 그대로 보낸다.
@@ -7,7 +7,7 @@
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.3.1';
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
@@ -77,8 +77,13 @@
         if (!db.objectStoreNames.contains(DRAFT_STORE)) db.createObjectStore(DRAFT_STORE);
         if (!db.objectStoreNames.contains(SENT_IMG_STORE)) db.createObjectStore(SENT_IMG_STORE);
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        try { db.onversionchange = () => { try { db.close(); } catch (e) { /* ignore */ } dbPromise = null; }; } catch (e) { /* ignore */ }
+        resolve(db);
+      };
       req.onerror = () => reject(req.error);
+      req.onblocked = () => reject(new Error('blocked'));
     }).catch(() => null);
     return dbPromise;
   }
@@ -150,18 +155,29 @@
   try { currentId = localStorage.getItem(LS_CURRENT) || null; } catch (e) { currentId = null; }
 
   // 사진은 IndexedDB에만 저장하고 localStorage에는 개수만 남긴다 (용량 초과 방지)
+  // 한번 IDB에 넣은 사진은 다시 쓰지 않는다 (스트리밍 중 1.5초마다 수 MB를 다시 쓰던 문제 방지)
+  const imgSaved = new Set();
+  let quotaWarned = false;
   function saveChats() {
     for (const c of chats) {
       for (const m of c.messages) {
         if (Array.isArray(m.images) && m.images.length) {
           m.imgCount = m.images.length;
-          try { idbPut(SENT_IMG_STORE, m.id, m.images.slice()); } catch (e) { /* ignore */ }
+          if (!imgSaved.has(m.id)) {
+            imgSaved.add(m.id);
+            try { idbPut(SENT_IMG_STORE, m.id, m.images.slice()); } catch (e) { /* ignore */ }
+          }
         }
       }
     }
     try {
       localStorage.setItem(LS_CHATS, JSON.stringify(chats, (k, v) => (k === 'images' ? undefined : v)));
-    } catch (e) { /* ignore */ }
+    } catch (e) {
+      if (!quotaWarned && e && (e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014)) {
+        quotaWarned = true;
+        toast('저장 공간이 가득 차서 대화를 저장하지 못했어. 대화를 정리해줘', 2800);
+      }
+    }
   }
   async function hydrateImages(chat) {
     if (!chat) return;
@@ -169,7 +185,7 @@
     for (const m of chat.messages) {
       if ((!Array.isArray(m.images) || !m.images.length) && m.imgCount > 0) {
         const arr = await idbGet(SENT_IMG_STORE, m.id);
-        if (Array.isArray(arr) && arr.length) { m.images = arr; changed = true; }
+        if (Array.isArray(arr) && arr.length) { m.images = arr; imgSaved.add(m.id); changed = true; }
       }
     }
     if (changed && currentId === chat.id) renderAll();
@@ -638,6 +654,8 @@
     const msgs = [];
     const source = chat.messages.filter(m => !m.error && ((m.content && String(m.content).trim()) || (m.images && m.images.length)));
     const slice = source.slice(-HISTORY_LIMIT);
+    // 16개 경계가 assistant 메시지 중간에 걸리면 문맥이 assistant로 시작할 수 있어 user부터 시작하도록 맞춘다
+    while (slice.length && slice[0].role !== 'user') slice.shift();
     for (const m of slice) {
       if (m.role === 'user') {
         const text = m.content || '';
@@ -690,9 +708,15 @@
 
       if (res.status === 400 || res.status === 422) {
         if (p.reasoning_effort && lower.indexOf('reasoning_effort') !== -1) {
-          delete p.reasoning_effort;
-          if (settings.noEffortModels.indexOf(model) === -1) { settings.noEffortModels.push(model); saveSettings(); }
-          state.effortDropped = true;
+          if (p.reasoning_effort !== 'low') {
+            // high·xhigh 등을 거부하면 일단 low로 낮춰 재시도 (모델 전체에서 추론을 끄지 않는다)
+            p.reasoning_effort = 'low';
+            state.effortFallback = true;
+          } else {
+            delete p.reasoning_effort;
+            if (settings.noEffortModels.indexOf(model) === -1) { settings.noEffortModels.push(model); saveSettings(); }
+            state.effortDropped = true;
+          }
           changed = true;
         } else if (p.stream_options && (lower.indexOf('stream_options') !== -1 || lower.indexOf('include_usage') !== -1)) {
           delete p.stream_options;
@@ -726,7 +750,9 @@
       if (err.status === 0) return String(err.message || '오류');
       return 'API 오류 (HTTP ' + err.status + '): ' + String(err.message).slice(0, 300);
     }
-    return '오류: ' + ((err && err.message) || String(err));
+    const m = (err && err.message) || String(err);
+    if (/network|failed to fetch|load failed/i.test(String(m))) return '네트워크 연결이 끊겼어. 인터넷 연결을 확인해줘.';
+    return '오류: ' + m;
   }
 
   async function readStream(res, asst, onDelta) {
@@ -760,23 +786,29 @@
       if (choice.finish_reason) asst.finish = choice.finish_reason;
     };
 
-    while (true) {
-      const r = await reader.read();
-      if (r.done) break;
-      buf += dec.decode(r.value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, idx);
-        buf = buf.slice(idx + 1);
-        handleLine(line);
+    try {
+      while (true) {
+        const r = await reader.read();
+        if (r.done) break;
+        buf += dec.decode(r.value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 1);
+          handleLine(line);
+        }
+        const now = performance.now();
+        if (now - lastRender > 80) {
+          lastRender = now;
+          if (onDelta) onDelta(asst);
+        }
       }
-      const now = performance.now();
-      if (now - lastRender > 80) {
-        lastRender = now;
-        if (onDelta) onDelta(asst);
-      }
+      buf += dec.decode();
+      if (buf.trim()) handleLine(buf);
+    } catch (e) {
+      try { const cp = reader.cancel(); if (cp && cp.catch) cp.catch(() => {}); } catch (x) { /* ignore */ }
+      throw e;
     }
-    if (buf.trim()) handleLine(buf);
   }
 
   let streaming = null;   // {chatId, msgId, ctrl}
@@ -786,13 +818,25 @@
   function commitInFlightSend() {
     if (!inFlight || inFlight.committed) return;
     inFlight.committed = true;
-    saveDraft('');
+    // 전송 직후 사용자가 다음 질문을 입력했을 수 있으니 지금 입력창 내용을 저장한다 (''로 덮어쓰지 않음)
+    saveDraft(inputEl.value || '');
     try { localStorage.removeItem(LS_INFLIGHT); } catch (e) { /* ignore */ }
   }
-  function rollbackInFlightSend(chat, asst) {
+  // 반환: true=질문·사진을 입력창에 되돌림, 'kept'=대화에 남기고 다시 시도 버튼, false=해당 없음
+  function rollbackInFlightSend(chat, asst, err, isAbort) {
     if (!inFlight || inFlight.committed) return false;
     if (inFlight.chatId !== chat.id || inFlight.asstId !== asst.id) return false;
     const f = inFlight;
+    inFlight = null;
+    // 답변을 기다리는 동안 다음 질문을 입력하기 시작했으면: 입력창은 그대로 두고 보낸 질문은 대화에 남겨 '다시 시도'로
+    const typed = inputEl.value.trim();
+    if (typed && typed !== (f.text || '').trim()) {
+      asst.error = isAbort ? '중단됐어. 다시 시도해줘.' : describeError(err);
+      asst.canRetry = true;
+      saveChats();
+      try { localStorage.removeItem(LS_INFLIGHT); } catch (e) { /* ignore */ }
+      return 'kept';
+    }
     const ai = chat.messages.findIndex(m => m.id === f.asstId);
     if (ai >= 0) chat.messages.splice(ai, 1);
     const ui = chat.messages.findIndex(m => m.id === f.userMsgId);
@@ -809,8 +853,6 @@
     } else {
       currentId = chat.id;
     }
-    inFlight = null;
-    try { localStorage.removeItem(LS_INFLIGHT); } catch (e) { /* ignore */ }
     // 질문·사진을 입력창에 그대로 복원
     inputEl.value = f.text || '';
     autoGrow();
@@ -820,6 +862,8 @@
     saveDraft(inputEl.value);
     updateSendBtn();
     saveChats();
+    // LS_INFLIGHT 제거는 마지막에: 새로고침이 겹쳐도 새 페이지가 '롤백됨' 상태를 온전히 보도록
+    try { localStorage.removeItem(LS_INFLIGHT); } catch (e) { /* ignore */ }
     return true;
   }
 
@@ -867,15 +911,22 @@
         if (asst.content || asst.reasoning) commitInFlightSend();
       }
       if (!asst.content && !asst.reasoning) throw new ApiError(0, '빈 응답을 받았어');
+      // 생각 과정만 오고 본문이 없이 끝난 경우: 그냥 두면 답이 없는 화면이 되니 오류·다시 시도로 표시
+      if (!asst.content) { asst.error = '본문 없이 생각 과정만 받고 끝났어. 다시 시도해줘.'; asst.canRetry = true; }
       if (state.effortDropped) asst.note = '이 모델은 추론 강도 설정을 거부해서 빼고 답했어';
+      else if (state.effortFallback) asst.note = '이 모델이 고른 추론 강도를 거부해서 low로 낮춰서 답했어';
     } catch (err) {
       const isAbort = !!(err && err.name === 'AbortError');
-      if (rollbackInFlightSend(chat, asst)) {
+      const rb = rollbackInFlightSend(chat, asst, err, isAbort);
+      if (rb === true) {
         if (isAbort) toast('중단했어 · 질문과 사진은 입력창에 그대로 있어', 2400);
         else {
-          const why = (err && err.name === 'ApiError') ? (err.status ? 'HTTP ' + err.status : '네트워크 오류') : '전송 오류';
+          let why = '전송 오류';
+          if (err && err.name === 'ApiError') why = err.status ? ('HTTP ' + err.status) : (err.message === 'NETWORK' ? '네트워크 오류' : String(err.message || '오류').slice(0, 40));
           toast('전송 실패(' + why + ') · 질문과 사진은 입력창에 그대로 있어', 2800);
         }
+      } else if (rb === 'kept') {
+        toast(isAbort ? '중단했어 · 보낸 질문은 대화에 남겨뒀어' : '전송 실패 · 보낸 질문은 대화에 남겨뒀어. 다시 시도할 수 있어', 2600);
       } else if (isAbort) {
         asst.aborted = true;
         if (!asst.content && !asst.reasoning) { asst.aborted = false; asst.error = '중단됐어.'; asst.canRetry = true; }
@@ -892,6 +943,7 @@
       updateSendBtn();
       renderAll();
       scrollBottom(false);
+      maybeReloadForUpdate();
     }
   }
 
@@ -906,6 +958,7 @@
 
   function sendCurrent() {
     if (streaming) return;
+    if (imgBusy > 0) { toast('사진을 처리하는 중이야. 잠깐만', 1400); return; }
     const text = inputEl.value.trim();
     const items = pendingImages.slice();
     const images = items.map(it => it.url);
@@ -927,6 +980,8 @@
     autoGrow();
     pendingImages = [];
     renderAttachments();
+    // 보낸 사진은 IDB 대기 목록에서도 비운다 (안 비우면 앱을 다시 열 때 이미 보낸 사진이 입력창에 되살아난다)
+    persistPendingNow();
     updateSendBtn();
 
     const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: settings.model, effort: settings.effort, ts: Date.now(), usage: null, error: null, billing: null };
@@ -1154,6 +1209,30 @@
   function updateHeader() { renderTopbar(); }
 
   /* ───────────────────────── 시트 · 드로어 ───────────────────────── */
+  // 안드로이드 뒤로가기로 드로어·시트를 닫기 위한 히스토리 상태
+  let activeOverlay = null;   // 'drawer' | 'model' | 'settings'
+  let overlayPushed = false;
+  function overlayShown(name) {
+    if (activeOverlay === name) return;
+    const had = !!activeOverlay;
+    activeOverlay = name;
+    try {
+      if (!had) { history.pushState({ cpaOverlay: name }, ''); overlayPushed = true; }
+      else { history.replaceState({ cpaOverlay: name }, ''); }
+    } catch (e) { overlayPushed = false; }
+  }
+  function overlayHidden(name) {
+    if (activeOverlay !== name) return;
+    activeOverlay = null;
+    const back = overlayPushed && history.state && history.state.cpaOverlay;
+    overlayPushed = false;
+    if (back) { try { history.back(); } catch (e) { /* ignore */ } }
+  }
+  function hideOverlay(name) {
+    if (name === 'drawer') drawerEl.hidden = true;
+    else if (name === 'model') modelSheet.hidden = true;
+    else if (name === 'settings') { settingsSheet.hidden = true; persistPendingNow(); }
+  }
   function openSheet(name) {
     if (name === 'model') { renderModelSheet(); modelSheet.hidden = false; }
     else if (name === 'settings') {
@@ -1164,13 +1243,14 @@
       renderThemeUI();
       settingsSheet.hidden = false;
     }
+    overlayShown(name);
   }
   function closeSheet(name) {
-    if (name === 'model') modelSheet.hidden = true;
-    else if (name === 'settings') { settingsSheet.hidden = true; persistPendingNow(); }
+    hideOverlay(name);
+    overlayHidden(name);
   }
-  function openDrawer() { renderChatList(); drawerEl.hidden = false; }
-  function closeDrawer() { drawerEl.hidden = true; }
+  function openDrawer() { renderChatList(); drawerEl.hidden = false; overlayShown('drawer'); }
+  function closeDrawer() { drawerEl.hidden = true; overlayHidden('drawer'); }
 
   function switchChat(id) {
     if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); closeDrawer(); return; }
@@ -1196,7 +1276,10 @@
     const i = chats.findIndex(c => c.id === id);
     if (i < 0) return;
     const c = chats.splice(i, 1)[0];
-    for (const m of c.messages) if (m.images && m.images.length) idbDel(SENT_IMG_STORE, m.id);
+    for (const m of c.messages) {
+      imgSaved.delete(m.id);
+      if ((m.images && m.images.length) || m.imgCount > 0) idbDel(SENT_IMG_STORE, m.id);
+    }
     if (currentId === id) { currentId = chats.length ? chats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id : null; try { if (currentId) localStorage.setItem(LS_CURRENT, currentId); else localStorage.removeItem(LS_CURRENT); } catch (e) { /* ignore */ } }
     saveChats();
     renderChatList();
@@ -1209,7 +1292,14 @@
     btnMenu.addEventListener('click', openDrawer);
     el('drawer').querySelectorAll('[data-close="drawer"]').forEach(n => n.addEventListener('click', closeDrawer));
     drawerNew.addEventListener('click', newChat);
-    drawerSettings.addEventListener('click', () => { closeDrawer(); openSheet('settings'); });
+    drawerSettings.addEventListener('click', () => { drawerEl.hidden = true; openSheet('settings'); });
+    window.addEventListener('popstate', () => {
+      if (!activeOverlay) return;
+      const name = activeOverlay;
+      activeOverlay = null;
+      overlayPushed = false;
+      hideOverlay(name);
+    });
     drawerTheme.addEventListener('click', () => { settings.theme = settings.theme === 'dark' ? 'light' : 'dark'; saveSettings(); applyTheme(); });
     btnModel.addEventListener('click', () => openSheet('model'));
     modelSheet.querySelectorAll('[data-close="model"]').forEach(n => n.addEventListener('click', () => closeSheet('model')));
@@ -1315,12 +1405,20 @@
       if (files.length > room) toast('사진은 최대 ' + MAX_IMAGES + '장까지 넣을 수 있어', 1800);
     });
 
+    btnPhoto.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') { clearTimeout(draftTimer); saveDraft(inputEl.value); }
+    });
+    window.addEventListener('pagehide', () => { clearTimeout(draftTimer); saveDraft(inputEl.value); });
     btnSend.addEventListener('click', stopOrSend);
     inputEl.addEventListener('input', () => {
       autoGrow();
       updateSendBtn();
       clearTimeout(draftTimer);
       draftTimer = setTimeout(() => saveDraft(inputEl.value), 250);
+      maybeReloadForUpdate();
     });
     inputEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
@@ -1343,15 +1441,53 @@
     } catch (e) { toast('복사에 실패했어', 1400); }
   }
 
+  /* ───────────────────────── 화면 높이 · 키보드 ───────────────────────── */
+  // Chrome이 interactive-widget=resizes-content를 무시하는 환경에서도 키보드에 입력창이 가리지 않게
+  function bindViewport() {
+    if (!window.visualViewport) return;
+    const vv = window.visualViewport;
+    let raf = 0;
+    const apply = () => {
+      raf = 0;
+      const zoomed = Math.abs((vv.scale || 1) - 1) > 0.01;
+      const kb = window.innerHeight - vv.height - (vv.offsetTop || 0);
+      if (!zoomed && kb > 120) {
+        appEl.style.height = vv.height + 'px';
+        appEl.style.transform = vv.offsetTop ? 'translateY(' + vv.offsetTop + 'px)' : '';
+      } else {
+        appEl.style.height = '';
+        appEl.style.transform = '';
+      }
+      if (stickBottom) scrollBottom(false);
+    };
+    const sync = () => { if (!raf) raf = requestAnimationFrame(apply); };
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    inputEl.addEventListener('focus', () => {
+      setTimeout(sync, 60);
+      setTimeout(() => { if (stickBottom) scrollBottom(false); }, 320);
+    });
+  }
+
   /* ───────────────────────── 서비스 워커 ───────────────────────── */
+  let pendingUpdateReload = false;
+  function maybeReloadForUpdate() {
+    if (!pendingUpdateReload) return;
+    if (streaming || inputEl.value.trim() || pendingImages.length || activeOverlay) return;
+    location.reload();
+  }
   function registerSW() {
     if (!('serviceWorker' in navigator)) return;
+    const hadController = !!navigator.serviceWorker.controller;
     let reloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (reloaded) return;
       reloaded = true;
+      // 첫 설치 때는 이미 새 파일로 열었으니 새로고침하지 않는다 (불필요한 두 번 로드 방지)
+      if (!hadController) return;
       // 새 버전 서비스 워커가 제어를 넘겨받으면 즉시 새 화면으로 교체 (두 번째 실행에야 바뀌는 문제 방지)
-      if (!streaming && !inputEl.value.trim() && !pendingImages.length) location.reload();
+      if (!streaming && !inputEl.value.trim() && !pendingImages.length && !activeOverlay) { location.reload(); return; }
+      pendingUpdateReload = true; // 입력 중·답변 중이면 끝난 뒤 교체
     });
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => {
@@ -1362,6 +1498,20 @@
 
   /* ───────────────────────── 시작 ───────────────────────── */
   async function restoreState() {
+    // 새로고침 직전 문서가 언로드하며 롤백 저장을 마쳤을 수 있어, 저장본을 다시 읽어 맞춘다
+    await new Promise(r => setTimeout(r, 80));
+    chats = loadChats().filter(c => c.messages && c.messages.length);
+    for (const c of chats) {
+      for (const m of c.messages) {
+        if (m && m.role === 'assistant' && !m.content && !m.error && !m.aborted) {
+          m.error = '답변이 도중에 끊겼어. 다시 시도해줘.'; m.canRetry = true;
+        }
+      }
+    }
+    try {
+      const cid = localStorage.getItem(LS_CURRENT) || null;
+      currentId = (cid && chats.some(c => c.id === cid)) ? cid : (chats.length ? chats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id : null);
+    } catch (e) { /* ignore */ }
     // 초안 글자 복원
     const d = readDraft();
     if (d && !inputEl.value) { inputEl.value = d; autoGrow(); }
@@ -1380,39 +1530,59 @@
       if (chat) {
         const ai = chat.messages.findIndex(m => m.id === inf.asstId);
         const am = ai >= 0 ? chat.messages[ai] : null;
+        const ui0 = chat.messages.findIndex(m => m.id === inf.userMsgId);
+        const um0 = ui0 >= 0 ? chat.messages[ui0] : null;
         if (am && !am.content && !am.reasoning) {
-          chat.messages.splice(ai, 1);
-          const ui = chat.messages.findIndex(m => m.id === inf.userMsgId);
-          if (ui >= 0) {
-            const um = chat.messages[ui];
-            if (!d && um.content) { inputEl.value = um.content; autoGrow(); saveDraft(um.content); }
-            if ((!pendingImages.length) && um.imgCount) {
-              const arr = await idbGet(SENT_IMG_STORE, um.id);
-              if (Array.isArray(arr) && arr.length) {
-                pendingImages = arr.map((url, i) => ({ id: uid(), url: url, width: 0, height: 0 }));
-                renderAttachments(); persistPendingNow();
+          if (d && um0 && um0.content && d !== um0.content) {
+            // 답변을 기다리는 중에 다음 질문을 입력하고 있었다면: 보냈던 질문은 남기고 '다시 시도' 오류로 표시
+            am.error = '답변 받는 중에 앱이 닫혔어. 다시 시도해줘.'; am.canRetry = true;
+          } else {
+            chat.messages.splice(ai, 1);
+            if (ui0 >= 0) {
+              const um = um0;
+              if (!d && um.content) { inputEl.value = um.content; autoGrow(); saveDraft(um.content); }
+              if ((!pendingImages.length) && um.imgCount) {
+                const arr = await idbGet(SENT_IMG_STORE, um.id);
+                if (Array.isArray(arr) && arr.length) {
+                  pendingImages = arr.map((url, i) => ({ id: uid(), url: url, width: 0, height: 0 }));
+                  renderAttachments(); persistPendingNow();
+                }
               }
+              chat.messages.splice(ui0, 1);
             }
-            chat.messages.splice(ui, 1);
-          }
-          if (!chat.messages.length) {
-            const ci = chats.indexOf(chat); if (ci >= 0) chats.splice(ci, 1);
-            if (currentId === chat.id) currentId = chats.length ? chats[chats.length - 1].id : null;
+            if (!chat.messages.length) {
+              const ci = chats.indexOf(chat); if (ci >= 0) chats.splice(ci, 1);
+              if (currentId === chat.id) currentId = chats.length ? chats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id : null;
+              try { if (currentId) localStorage.setItem(LS_CURRENT, currentId); else localStorage.removeItem(LS_CURRENT); } catch (e) { /* ignore */ }
+            }
           }
           saveChats();
         }
       }
     }
+    // 위 복원·롤백이 화면에 바로 보이도록 다시 그린다
+    renderAll();
+    const cur = getCurrentChat();
+    if (cur && cur.messages.length) scrollBottom(true);
     updateSendBtn();
   }
 
   async function init() {
     chats = chats.filter(c => c.messages && c.messages.length);
+    // 생각 과정 도중에 새로고침·종료로 끊긴 답변(본문 없음)도 다시 시도할 수 있게 표시
+    for (const c of chats) {
+      for (const m of c.messages) {
+        if (m && m.role === 'assistant' && !m.content && !m.error && !m.aborted) {
+          m.error = '답변이 도중에 끊겼어. 다시 시도해줘.'; m.canRetry = true;
+        }
+      }
+    }
     if (!currentId || !chats.some(c => c.id === currentId)) {
       currentId = chats.length ? chats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id : null;
     }
     applyTheme();
     bindEvents();
+    bindViewport();
     renderAll();
     if (chats.length) scrollBottom(true);
     restoreState().then(() => {
