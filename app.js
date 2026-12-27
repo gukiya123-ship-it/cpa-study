@@ -6,7 +6,7 @@
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.2.6';
+  const APP_VERSION = '1.2.7';
   const LS_DRAFT = 'cpaStudy.draft.v1';          // 입력창 질문 초안 (v1.2.6)
   const LS_INFLIGHT = 'cpaStudy.draftInflight.v1'; // 전송 중이던 초안 표시 (v1.2.6)
   const LS_SETTINGS = 'cpaStudy.settings.v1';
@@ -17,6 +17,7 @@
   const LS_WEAKNESS = 'cpaStudy.weakness.v1';   // 자주 헷갈리는 함정 (v1.2.4)
   const LS_SUMMARY = 'cpaStudy.summary.v1';     // 내 요약집 — 핵심 공식·기준서 북마크 (v1.2.4)
   const LS_MIG_WEBSEARCH_OFF = 'cpaStudy.migrated.v125.webSearchOff'; // v1.2.5: 웹검색 기본 OFF 1회 이전 플래그
+  const LS_MIG_ASTRA_DEFAULT = 'cpaStudy.migrated.v127.astraDefault'; // v1.2.7: 기본 모델 gpt-6.3-astra 1회 이전 플래그
   const DEFAULT_BASE = 'https://api.openlux.ai/v1';
   const HISTORY_LIMIT = 16;      // 문맥으로 보낼 최근 메시지 수
   const MAX_IMAGES = 4;          // 메시지당 첨부 사진 수 (v1.2.4: 3 → 4장)
@@ -33,6 +34,7 @@
   const MAX_WEAKNESS = 60;       // 자주 헷갈리는 함정 최대 보관 수
   const MAX_SUMMARY = 200;       // 내 요약집 최대 보관 수
   const CACHE_RATE = 0.1;        // 캐시 토큰은 입력가의 10%로 추정
+  const APIMASTER_FEE = 1.05;    // APIMaster default 그룹 서비스 수수료 5% — 실청구로 확인(2026-12-27 gpt-6.3-astra #386: 37 in/82 out 공개단가 $0.0001865 → 청구 $0.000196)
   const DAY_MS = 86400000;
   const DEFAULT_BUDGET = 2.0;    // 이번 달 예산 기본값 (USD)
   const REVIEW_DAYS = [1, 3, 7]; // 간격반복: 북마크 직후 1일 → 3일 → 7일 → 완료
@@ -82,10 +84,10 @@
   const VERIFY_PROMPT = '[검산] 위 내 질문과 바로 앞 답안 풀이를 다시 계산해서 숫자·조건·기준서 오류만 검증해줘. 오류가 없으면 판정을 “✅ 오류 없음”으로 짧게 써.';
 
   // 과목을 바꿀 때 자동으로 맞춰 줄 추천 모델·추론 강도
-  // APIMaster 2026-12-25 기준: 회계감사도 claude-sonnet-5-5(6배) 대신 gpt-6.2-sol로 가성비 최적화
+  // v1.2.7 (2026-12-27): 기본 = gpt-6.3-astra · light(실제 전송 low) — 예산을 아끼려면 설정에서 gpt-6.2-sol(약 1/3.9 단가)로 한 번에 바꿀 수 있음
   const RECOMMEND = {
-    calc: { model: 'gpt-6.2-sol', effort: 'high' },
-    audit: { model: 'gpt-6.2-sol', effort: 'medium' },
+    calc: { model: 'gpt-6.3-astra', effort: 'light' },
+    audit: { model: 'gpt-6.3-astra', effort: 'light' },
   };
   // 과목 (v1.2.4): 남은 4과목 + 자유. 기존 'calc'는 호환용으로 남기고 '계산(기존)'으로 표시
   const SUBJECTS = [
@@ -118,10 +120,10 @@
     return bestScore > 0 ? best : null;
   }
 
-  // APIMaster 최저 General API 단가 (USD / 1M 토큰, 입력/출력) — 2026-12-25 기준
+  // APIMaster 공개 단가 (USD / 1M 토큰, 입력/출력) — 2026-12-27 기준. default 그룹 5% 서비스 수수료 별도(실청구 ≈ 1.05배)
   const MODEL_PRESETS = [
-    { id: 'gpt-6.2-sol', hint: '기본 · 최강 가성비', price: [0.1073, 0.5366] },
-    { id: 'gpt-6.3-astra', hint: '고난도 계산 (4×)', price: [0.4172, 2.0860] },
+    { id: 'gpt-6.3-astra', hint: '기본 · 최고 품질 (약 4×)', price: [0.4172, 2.0860] },
+    { id: 'gpt-6.2-sol', hint: '가성비 · 빠름 (1×)', price: [0.1073, 0.5366] },
     { id: 'claude-sonnet-5-5', hint: '서술형 비교 (6×)', price: [0.6367, 3.1835] },
     { id: 'claude-sonnet-5-6', hint: '최신 서술형 (6×)', price: [0.6367, 3.1835] },
     { id: 'claude-opus-5-6', hint: '초고난도 (14×)', price: [1.5242, 7.6210] },
@@ -129,9 +131,12 @@
   // 프리셋에 없는 직접 추가 모델은 APIMaster 단가를 확인하지 않았으므로 추정 비용을 표시하지 않는다
   const EXTRA_PRICES = {};
 
-  // 답변 스타일 (상세 풀이 기본 / 간결)
-  const DETAIL_MODES = ['detail', 'concise'];
-  const DETAIL_LABEL = { detail: '상세 풀이', concise: '간결' };
+  // 답변 스타일 (v1.2.7: 쌩(raw, 기본 — 시스템 프롬프트 없음) / 상세 풀이 / 간결)
+  const DETAIL_MODES = ['raw', 'detail', 'concise'];
+  const DETAIL_LABEL = { raw: '쌩(기본)', detail: '상세 풀이', concise: '간결' };
+  // 추론 강도 (v1.2.7) — UI 'light'는 APIMaster gpt-6.3-astra가 400으로 거부해서 실제 전송은 'low'로 매핑
+  const EFFORT_MODES = ['light', 'medium', 'high', 'xhigh'];
+  function apiEffort(e) { return e === 'light' ? 'low' : e; }
 
   // 과목×스타일별 시스템 프롬프트 — 상세 모드는 단계별 공식·대입·중간계산과 표·함정까지 요구한다
   const SYSTEM_PROMPTS = {
@@ -149,6 +154,7 @@
     },
   };
   function systemPromptFor(subject, detail) {
+    if (detail === 'raw') return '';   // v1.2.7 쌩(기본): 시스템 프롬프트 없이 질문 그대로 보낸다
     const d = detail === 'concise' ? 'concise' : 'detail';
     const set = SYSTEM_PROMPTS[d] || SYSTEM_PROMPTS.detail;
     return set[kindOfSubject(subject)] || '';
@@ -159,8 +165,8 @@
     return {
       apiKey: '',
       baseUrl: DEFAULT_BASE,
-      model: 'gpt-6.2-sol',
-      effort: 'high',
+      model: 'gpt-6.3-astra',
+      effort: 'light',
       subject: 'inter',
       subjectAuto: true,    // 질문 키워드로 과목 자동 분류 (수동으로 과목을 누르면 꺼짐)
       customModels: [],
@@ -176,7 +182,9 @@
       fontSize: 'normal',   // 'small' | 'normal' | 'large'
       mode: '',             // '' | 'grade' | 'hint'
       enhance: 'auto',      // 사진 자동 선명화 기본값: 'auto' | 'scan' | 'graphic' | 'off'
-      detail: 'detail',     // 답변 스타일: 'detail'(상세 풀이, 기본) | 'concise'(간결)
+      detail: 'raw',        // 답변 스타일: 'raw'(쌩, 기본 — 시스템 프롬프트 없음) | 'detail'(상세 풀이) | 'concise'(간결)
+      calcTool: true,       // 🧮 계산·검산 도구(tools) 사용 (v1.2.7)
+      noToolModels: [],     // tools를 거부한 모델 (자동으로 빼고 보냄)
     };
   }
 
@@ -207,8 +215,21 @@
   if (typeof settings.subjectAuto !== 'boolean') settings.subjectAuto = true;
   if (settings.mode !== 'grade' && settings.mode !== 'hint') settings.mode = '';
   if (ENHANCE_MODES.indexOf(settings.enhance) === -1) settings.enhance = 'auto';
-  if (DETAIL_MODES.indexOf(settings.detail) === -1) settings.detail = 'detail';
+  if (DETAIL_MODES.indexOf(settings.detail) === -1) settings.detail = 'raw';
+  if (EFFORT_MODES.indexOf(settings.effort) === -1) settings.effort = 'light';
+  if (typeof settings.calcTool !== 'boolean') settings.calcTool = true;
+  if (!Array.isArray(settings.noToolModels)) settings.noToolModels = [];
   if (typeof settings.weaknessAuto !== 'boolean') settings.weaknessAuto = false;
+  // v1.2.7: 기본 모델 gpt-6.3-astra · 추론 light · 쌩(raw, 시스템 프롬프트 없음)을 기기에 1회 적용한다
+  let astraDefaultMigrated = false;
+  try { astraDefaultMigrated = localStorage.getItem(LS_MIG_ASTRA_DEFAULT) === '1'; } catch (e) { astraDefaultMigrated = false; }
+  if (!astraDefaultMigrated) {
+    if (settings.model === 'gpt-6.2-sol' || !settings.model) settings.model = 'gpt-6.3-astra';
+    settings.effort = 'light';
+    settings.detail = 'raw';
+    saveSettings();
+    try { localStorage.setItem(LS_MIG_ASTRA_DEFAULT, '1'); } catch (e) { /* ignore */ }
+  }
 
   function saveSettings() {
     try { localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); } catch (e) { /* ignore */ }
@@ -758,6 +779,7 @@
   const setMaxTokens = el('setMaxTokens');
   const setEffortAll = el('setEffortAll');
   const setAutoModel = el('setAutoModel');
+  const setCalcTool = el('setCalcTool');
   const testResultEl = el('testResult');
   const btnInstall = el('btnInstall');
   const lightbox = el('lightbox');
@@ -830,7 +852,7 @@
   function renderEffortUI() {
     if (!effortSeg) return;
     effortSeg.querySelectorAll('button[data-effort]').forEach(b => {
-      const on = b.dataset.effort === (settings.effort || 'high');
+      const on = b.dataset.effort === (settings.effort || 'light');
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
@@ -878,7 +900,7 @@
 
   /* ───────────────────────── 답변 스타일 (상세 풀이 · 간결) ───────────────────────── */
   function renderDetailUI() {
-    const d = settings.detail === 'concise' ? 'concise' : 'detail';
+    const d = DETAIL_MODES.indexOf(settings.detail) !== -1 ? settings.detail : 'raw';
     [detailSeg, el('setDetailSeg')].forEach(seg => {
       if (!seg) return;
       seg.querySelectorAll('button[data-detail]').forEach(b => {
@@ -1191,7 +1213,7 @@
     if (ex.math.length) replaceMath(container, ex.math);
     container.querySelectorAll('.katex-display').forEach(d => { d.style.fontSize = ''; });
     decorateTables(container);
-    wrapAnswerCards(container);
+    if (settings.detail !== 'raw') wrapAnswerCards(container);   // v1.2.7 쌩(기본)은 원문 그대로 — 정답 카드 끌어올림 없음
     tagMathParagraphs(container);
     return container.innerHTML;
   }
@@ -1711,7 +1733,7 @@
     let cost = null;
     if (price) {
       const uncached = Math.max(0, prompt - cached);
-      cost = (uncached * price[0] + cached * price[0] * CACHE_RATE + completion * price[1]) / 1e6;
+      cost = (uncached * price[0] + cached * price[0] * CACHE_RATE + completion * price[1]) / 1e6 * APIMASTER_FEE;
     }
     return { prompt, cached, completion, reasoning, total, cost };
   }
@@ -1761,8 +1783,9 @@
 
   function buildApiMessages(chat, endIdx, useSearch, sysOverride, weakList) {
     const msgs = [];
+    const rawMode = sysOverride == null && settings.detail === 'raw';   // v1.2.7 쌩(기본): 시스템 프롬프트 없음
     let sys = sysOverride != null ? sysOverride : systemPromptFor(settings.subject, settings.detail);
-    if (sysOverride == null) sys = sys ? (sys + '\n\n' + GENERAL_PROMPT) : GENERAL_PROMPT;
+    if (sysOverride == null && !rawMode) sys = sys ? (sys + '\n\n' + GENERAL_PROMPT) : GENERAL_PROMPT;
     const search = sysOverride != null ? (useSearch === true) : (useSearch == null ? webSearchActive() : !!useSearch);
     if (search) {
       const sp = searchPromptFor(settings.subject);
@@ -1866,8 +1889,31 @@
     if (u.reasoning) parts.push(`추론 <b>${fmtInt(u.reasoning)}</b>`);
     parts.push(`출력 <b>${fmtInt(u.completion)}</b>`);
     let cost = '';
-    if (u.cost != null) cost = `<span class="cost" title="APIMaster 최저 단가 기준 추정 · 캐시 토큰은 입력가의 10% 적용">≈ ${fmtUsd(u.cost)}</span>`;
-    return `<span class="stats" title="total ${fmtInt(u.total)} tokens">${parts.join(' · ')}</span>${cost}`;
+    if (u.cost != null) cost = `<span class="cost" title="APIMaster 공개 단가 + default 그룹 5% 수수료 기준 추정 · 캐시 토큰은 입력가의 10% 적용">≈ ${fmtUsd(u.cost)}</span>`;
+    // v1.2.7: APIMaster 실제 응답 메타 — 실제 모델·채널·fallback·실청구·도구 호출 횟수
+    let bmeta = '';
+    const b = m.billing;
+    if (b) {
+      const bits = [];
+      if (b.channel_id != null) bits.push('ch#' + b.channel_id);
+      if (b.fallback_used) bits.push('⚠ fallback');
+      if (b.total_cost != null) bits.push('실청구 ' + fmtUsd(b.total_cost));
+      if (b.rounds > 1) bits.push(b.rounds + '회 호출');
+      const tip = 'APIMaster 실제 응답 메타 · 모델 ' + (b.model || m.model || '') + ' · 채널 #' + b.channel_id + ' · fallback ' + (b.fallback_used ? '예' : '아니오') + ' · 추론 ' + fmtInt(b.reasoning_tokens) + '토큰 · 실청구 ' + fmtUsd(b.total_cost);
+      bmeta = `<span class="am-meta" title="${esc(tip)}">${esc(bits.join(' · '))}</span>`;
+    }
+    return `<span class="stats" title="total ${fmtInt(u.total)} tokens">${parts.join(' · ')}</span>${cost}${bmeta}`;
+  }
+
+  function toolLogHTML(tools) {
+    if (!Array.isArray(tools) || !tools.length) return '';
+    const rows = tools.map(t => {
+      const res = t.ok ? esc(t.value) : ('오류: ' + esc(t.error || ''));
+      return `<div class="tool-row"><span class="tool-name">🧮 ${esc(t.name === 'run_calculation' ? '계산 검산' : t.name)}</span>` +
+        (t.expression ? `<code class="tool-expr">${esc(t.expression)}</code>` : '') +
+        `<span class="tool-res">→ <b>${res}</b></span></div>`;
+    }).join('');
+    return `<div class="tool-log" aria-label="계산 검산 도구">${rows}</div>`;
   }
 
   function verifyHTML(m) {
@@ -1879,6 +1925,7 @@
 
   function assistantHTML(m, isStreaming, isLatest) {
     let body = '';
+    if (m.tools && m.tools.length) body += toolLogHTML(m.tools);
     if (m.reasoning) {
       const open = isStreaming && !m.content ? ' open' : '';
       body += `<details class="think"${open}><summary>${isStreaming && !m.content ? '생각 중…' : '생각 과정'}</summary><pre>${esc(m.reasoning)}</pre></details>`;
@@ -2794,6 +2841,7 @@
           headers: {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer ' + settings.apiKey.trim(),
+            'X-APIMaster-Include-Billing': 'true',
           },
           body: JSON.stringify(p),
           signal: signal,
@@ -2840,6 +2888,14 @@
           if (settings.noSearchModels.indexOf(model) === -1) { settings.noSearchModels.push(model); saveSettings(); }
           toast('이 모델(' + model + ')은 웹 검색을 거부해서 빼고 다시 보냈어', 2200);
           changed = true;
+        } else if (p.tools && (lower.indexOf('tool') !== -1 || /unsupported|unknown|not supported|extra field/i.test(lower))) {
+          // v1.2.7: tools를 거부하는 모델은 도구를 빼고 일반 텍스트로 무중단 폴백
+          delete p.tools; delete p.tool_choice;
+          if (meta) meta.toolDropped = true;
+          if (!Array.isArray(settings.noToolModels)) settings.noToolModels = [];
+          if (settings.noToolModels.indexOf(model) === -1) { settings.noToolModels.push(model); saveSettings(); }
+          toast('이 모델(' + model + ')은 계산 도구(tools)를 거부해서 빼고 다시 보냈어', 2200);
+          changed = true;
         }
       }
       if (changed) continue;
@@ -2859,7 +2915,73 @@
     return '오류: ' + ((err && err.message) || String(err));
   }
 
-  async function readStream(res, asst, onRender) {
+  /* ───────────────────────── 🧮 계산·검산 도구 (v1.2.7) ───────────────────────── */
+  // 시스템 프롬프트 없이 tools 정의만으로 모델이 직접 계산을 검산한다 (APIMaster gpt-6.3-astra function calling 실측 200).
+  const CALC_TOOLS = [{
+    type: 'function',
+    function: {
+      name: 'run_calculation',
+      description: '정확한 산술 계산·검산이 필요할 때 JavaScript 수식을 실행해 결과를 돌려주는 계산기. 수식(expression)만 넣어. 예: "(872.73+813.33)*1.05", "Math.sqrt(2)*1000".',
+      parameters: {
+        type: 'object',
+        properties: {
+          expression: { type: 'string', description: 'JavaScript 산술 수식. 숫자, + - * / % ** ( ), Math.sqrt·round·abs·floor·ceil·log·log10·exp·pow·min·max 사용 가능' }
+        },
+        required: ['expression']
+      }
+    }
+  }];
+  const CALC_MAX_ROUNDS = 4;
+  const CALC_FN_NAMES = ['abs', 'round', 'floor', 'ceil', 'sqrt', 'cbrt', 'pow', 'min', 'max', 'log', 'log10', 'log2', 'exp', 'sign', 'trunc', 'sin', 'cos', 'tan', 'hypot'];
+  function runCalcExpression(expr) {
+    let s = String(expr == null ? '' : expr).trim();
+    if (!s) return { ok: false, error: '빈 수식' };
+    if (s.length > 500) return { ok: false, error: '수식이 너무 길어(500자 제한)' };
+    s = s.replace(/\bMath\./g, '');
+    if (/[^0-9A-Za-z_+\-*/%().,\s]/.test(s)) return { ok: false, error: '허용되지 않는 문자가 있어 (숫자·연산자·괄호·Math 함수만)' };
+    const noExp = s.replace(/\b\d+(?:\.\d+)?[eE][+-]?\d+\b/g, '0');
+    const idents = noExp.match(/[A-Za-z_][A-Za-z0-9_]*/g) || [];
+    for (const id of idents) if (CALC_FN_NAMES.indexOf(id) === -1) return { ok: false, error: '허용되지 않는 이름: ' + id };
+    try {
+      const f = new Function(CALC_FN_NAMES.join(','), 'return (' + s + ');');
+      const out = f.apply(null, CALC_FN_NAMES.map(n => Math[n]));
+      if (typeof out !== 'number' || !isFinite(out)) return { ok: false, error: '결과가 숫자가 아니거나 무한대야' };
+      return { ok: true, value: out };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  }
+  function mergeBilling(acc, b) {
+    if (!b || typeof b !== 'object') return acc;
+    if (!acc) {
+      return {
+        model: b.model || '', channel_id: b.channel_id, fallback_used: !!b.fallback_used,
+        total_cost: num(b.total_cost), input_tokens: num(b.input_tokens), output_tokens: num(b.output_tokens),
+        reasoning_tokens: num(b.reasoning_tokens), cache_read_tokens: num(b.cache_read_tokens), rounds: 1,
+      };
+    }
+    acc.total_cost = num(acc.total_cost) + num(b.total_cost);
+    acc.input_tokens = num(acc.input_tokens) + num(b.input_tokens);
+    acc.output_tokens = num(acc.output_tokens) + num(b.output_tokens);
+    acc.reasoning_tokens = num(acc.reasoning_tokens) + num(b.reasoning_tokens);
+    acc.cache_read_tokens = num(acc.cache_read_tokens) + num(b.cache_read_tokens);
+    acc.fallback_used = !!(acc.fallback_used || b.fallback_used);
+    if (b.channel_id != null) acc.channel_id = b.channel_id;
+    acc.rounds = num(acc.rounds) + 1;
+    return acc;
+  }
+  function sumUsage(a, b) {
+    if (!b) return a || null;
+    if (!a) return Object.assign({}, b);
+    return {
+      prompt: num(a.prompt) + num(b.prompt), cached: num(a.cached) + num(b.cached),
+      completion: num(a.completion) + num(b.completion), reasoning: num(a.reasoning) + num(b.reasoning),
+      total: num(a.total) + num(b.total),
+      cost: (a.cost != null || b.cost != null) ? num(a.cost) + num(b.cost) : null,
+    };
+  }
+
+  async function readStream(res, asst, onRender, extra) {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
@@ -2876,7 +2998,15 @@
         const em = (j.error && j.error.message) || JSON.stringify(j.error);
         throw new ApiError(0, 'STREAM_ERROR: ' + em);
       }
-      if (j && j.usage) asst.usage = makeUsage(j.usage, asst.model);
+      if (j && j.usage) {
+        const u = makeUsage(j.usage, asst.model);
+        if (extra) extra.usage = u; else asst.usage = u;
+      }
+      if (j && j.apimaster_billing) {
+        // v1.2.7: 실제 채널·fallback·실청구 메타 (X-APIMaster-Include-Billing: true)
+        if (extra) extra.billing = mergeBilling(extra.billing, j.apimaster_billing);
+        else asst.billing = mergeBilling(asst.billing, j.apimaster_billing);
+      }
       const choice = j && j.choices && j.choices[0];
       if (!choice) return;
       const d = choice.delta || choice.message || {};
@@ -2886,6 +3016,20 @@
       if (typeof d.content === 'string') asst.content += d.content;
       else if (Array.isArray(d.content)) {
         for (const part of d.content) if (part && typeof part.text === 'string') asst.content += part.text;
+      }
+      if (Array.isArray(d.tool_calls) && extra) {
+        // v1.2.7: 🧮 도구 호출 델타 누적 (index별 id·name·arguments 조각)
+        extra.toolCalls = extra.toolCalls || [];
+        for (const tc of d.tool_calls) {
+          const idx = typeof tc.index === 'number' ? tc.index : (extra.toolCalls.length ? extra.toolCalls.length - 1 : 0);
+          if (!extra.toolCalls[idx]) extra.toolCalls[idx] = { id: '', type: 'function', function: { name: '', arguments: '' } };
+          const cur = extra.toolCalls[idx];
+          if (tc.id) cur.id = tc.id;
+          if (tc.function) {
+            if (tc.function.name) cur.function.name = tc.function.name;
+            if (typeof tc.function.arguments === 'string') cur.function.arguments += tc.function.arguments;
+          }
+        }
       }
       if (d.annotations) collectCitations(asst, d.annotations);
       if (choice.message && choice.message.annotations) collectCitations(asst, choice.message.annotations);
@@ -2922,47 +3066,94 @@
 
     const model = asst.model;
     const url = normalizeBase() + '/chat/completions';
-    const payload = { model: model, messages: apiMessages, stream: true };
-    if (settings.noUsageModels.indexOf(model) === -1) payload.stream_options = { include_usage: true };
     const wantEffort = asst.effort && asst.effort !== 'none' &&
       (isReasoningModel(model) || settings.effortAll) &&
       settings.noEffortModels.indexOf(model) === -1;
-    if (wantEffort) payload.reasoning_effort = asst.effort;
     const mt = parseInt(settings.maxTokens, 10);
-    if (Number.isFinite(mt) && mt > 0) payload.max_tokens = mt;
-    if (asst.webSearch) payload.web_search_options = {};   // APIMaster 네이티브 웹검색 (v1.2.4)
-
+    // v1.2.7: 🧮 계산·검산 도구 — 시스템 프롬프트 없이 tools 정의만으로 동작 (거부되면 자동으로 빼고 계속)
+    const toolOn = isReasoningModel(model) && settings.calcTool !== false && (settings.noToolModels || []).indexOf(model) === -1;
+    const messages = apiMessages.slice();
     const meta = {};
+    let toolRounds = 0;
+    let accUsage = null;
+    let accBilling = null;
+
     try {
-      const res = await fetchWithRetry(url, payload, ctrl.signal, model, meta);
-      if (meta.searchDropped) {
-        asst.webSearch = false;
-        asst.webSearchNote = '이 모델(' + model + ')은 웹 검색을 지원하지 않아 검색 없이 답했어. 다른 모델을 고르면 최신 개정 검색을 쓸 수 있어.';
-      }
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (ct.indexOf('json') !== -1) {
-        // 비스트리밍 폴백
-        const data = await res.json();
-        if (data && data.error) throw new ApiError(0, String((data.error && data.error.message) || JSON.stringify(data.error)));
-        const choice = data && data.choices && data.choices[0];
-        const msg = (choice && (choice.message || choice.delta)) || {};
-        if (typeof msg.reasoning_content === 'string') asst.reasoning = msg.reasoning_content;
-        else if (typeof msg.reasoning === 'string') asst.reasoning = msg.reasoning;
-        if (typeof msg.content === 'string') asst.content = msg.content;
-        else if (Array.isArray(msg.content)) asst.content = msg.content.map(p => (p && p.text) || '').join('');
-        if (msg.annotations) collectCitations(asst, msg.annotations);
-        if (data && data.annotations) collectCitations(asst, data.annotations);
-        if (choice && choice.finish_reason) asst.finish = choice.finish_reason;
-        if (data && data.usage) asst.usage = makeUsage(data.usage, model);
-        if (!asst.content && !asst.reasoning) throw new ApiError(0, '빈 응답을 받았어');
-        commitInFlightSend(asst);   // v1.2.6: 응답이 왔을 때만 초안 삭제
-      } else {
-        await readStream(res, asst, () => {
-          if (asst.content || asst.reasoning) commitInFlightSend(asst);   // 첫 토큰 도착 = 전송 성공
+      for (;;) {
+        const payload = { model: model, messages: messages, stream: true };
+        if (settings.noUsageModels.indexOf(model) === -1) payload.stream_options = { include_usage: true };
+        if (wantEffort) payload.reasoning_effort = apiEffort(asst.effort);
+        if (Number.isFinite(mt) && mt > 0) payload.max_tokens = mt;
+        if (asst.webSearch) payload.web_search_options = {};   // APIMaster 네이티브 웹검색 (v1.2.4)
+        if (toolOn && !meta.toolDropped) { payload.tools = CALC_TOOLS; payload.tool_choice = 'auto'; }
+
+        const round = {};
+        asst.finish = null;
+        const res = await fetchWithRetry(url, payload, ctrl.signal, model, meta);
+        if (meta.searchDropped) {
+          asst.webSearch = false;
+          asst.webSearchNote = '이 모델(' + model + ')은 웹 검색을 지원하지 않아 검색 없이 답했어. 다른 모델을 고르면 최신 개정 검색을 쓸 수 있어.';
+        }
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        let finish = null;
+        if (ct.indexOf('json') !== -1) {
+          // 비스트리밍 폴백
+          const data = await res.json();
+          if (data && data.error) throw new ApiError(0, String((data.error && data.error.message) || JSON.stringify(data.error)));
+          const choice = data && data.choices && data.choices[0];
+          const msg = (choice && (choice.message || choice.delta)) || {};
+          if (typeof msg.reasoning_content === 'string') asst.reasoning += msg.reasoning_content;
+          else if (typeof msg.reasoning === 'string') asst.reasoning += msg.reasoning;
+          if (typeof msg.content === 'string') asst.content += msg.content;
+          else if (Array.isArray(msg.content)) asst.content += msg.content.map(p => (p && p.text) || '').join('');
+          if (msg.annotations) collectCitations(asst, msg.annotations);
+          if (data && data.annotations) collectCitations(asst, data.annotations);
+          finish = (choice && choice.finish_reason) || null;
+          asst.finish = finish;
+          if (data && data.usage) round.usage = makeUsage(data.usage, model);
+          if (data && data.apimaster_billing) round.billing = mergeBilling(round.billing, data.apimaster_billing);
+          if (msg.tool_calls) round.toolCalls = msg.tool_calls;
+          if (asst.content || asst.reasoning) commitInFlightSend(asst);   // v1.2.6: 응답이 왔을 때만 초안 삭제
+        } else {
+          await readStream(res, asst, () => {
+            if (asst.content || asst.reasoning) commitInFlightSend(asst);   // 첫 토큰 도착 = 전송 성공
+            updateStreamingMessage(chat, asst, false);
+          }, round);
+          finish = asst.finish;
+          if (asst.content || asst.reasoning) commitInFlightSend(asst);
+        }
+
+        if (round.usage) accUsage = sumUsage(accUsage, round.usage);
+        if (round.billing) accBilling = mergeBilling(accBilling, round.billing);
+        if (accUsage) asst.usage = accUsage;
+        if (accBilling) asst.billing = accBilling;
+
+        // 🧮 도구 호출 → 로컬 계산 → 결과를 대화에 넣고 이어서 응답 (최대 CALC_MAX_ROUNDS회)
+        const tcs = round.toolCalls;
+        if (finish === 'tool_calls' && tcs && tcs.length && toolOn && !meta.toolDropped && toolRounds < CALC_MAX_ROUNDS) {
+          toolRounds++;
+          const clean = tcs.map(tc => ({
+            id: tc.id || ('call_' + uid()),
+            type: 'function',
+            function: { name: (tc.function && tc.function.name) || '', arguments: (tc.function && tc.function.arguments) || '' }
+          }));
+          messages.push({ role: 'assistant', content: '', tool_calls: clean });
+          for (const tc of clean) {
+            const fnName = tc.function.name;
+            let arg = {};
+            try { arg = JSON.parse(tc.function.arguments || '{}'); } catch (e) { arg = {}; }
+            let result;
+            if (fnName === 'run_calculation') result = runCalcExpression(arg.expression);
+            else result = { ok: false, error: '지원하지 않는 도구: ' + fnName };
+            if (!Array.isArray(asst.tools)) asst.tools = [];
+            asst.tools.push({ name: fnName, expression: (arg && arg.expression) || '', ok: !!result.ok, value: result.ok ? String(result.value) : '', error: result.ok ? '' : String(result.error || '') });
+            messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(result.ok ? { ok: true, expression: arg.expression, result: String(result.value) } : { ok: false, error: result.error }) });
+          }
           updateStreamingMessage(chat, asst, false);
-        });
+          continue;
+        }
         if (!asst.content && !asst.reasoning) throw new ApiError(0, '빈 응답을 받았어');
-        commitInFlightSend(asst);
+        break;
       }
     } catch (err) {
       const isAbort = !!(err && err.name === 'AbortError');
@@ -3532,6 +3723,7 @@
     setMaxTokens.value = settings.maxTokens || '';
     setEffortAll.checked = !!settings.effortAll;
     setAutoModel.checked = settings.autoModel !== false;
+    if (setCalcTool) setCalcTool.checked = settings.calcTool !== false;
     if (setAutoSubject) setAutoSubject.checked = settings.subjectAuto !== false;
     testResultEl.textContent = '';
     testResultEl.className = 'test-result';
@@ -3635,7 +3827,7 @@
         `<div class="cost-stat"><span>남은 예상</span><b class="${remain < 0 ? 'over' : ''}">${remain < 0 ? '-' + fmtUsd(-remain) : fmtUsd(remain)}</b><small>예산 ${fmtUsd(budget)}</small></div>` +
       `</div>` +
       `<div class="cost-bar"><i style="width:${pct.toFixed(1)}%"></i></div>` +
-      `<p class="hint">${note} APIMaster 최저 공개 단가 기준 추정이라 실제 청구와 다를 수 있어.</p>`;
+      `<p class="hint">${note} APIMaster 공개 단가 + default 그룹 5% 수수료 기준 추정이라 실제 청구와 다를 수 있어.</p>`;
   }
   function renderCostUI() {
     const pop = el('costPopBody');
@@ -3916,7 +4108,7 @@
       const wantEffort = settings.effort && settings.effort !== 'none' &&
         (isReasoningModel(modelB) || settings.effortAll) &&
         settings.noEffortModels.indexOf(modelB) === -1;
-      if (wantEffort) payload.reasoning_effort = settings.effort;
+      if (wantEffort) payload.reasoning_effort = apiEffort(settings.effort);
       const mt = parseInt(settings.maxTokens, 10);
       if (Number.isFinite(mt) && mt > 0) payload.max_tokens = mt;
       if (bSearch) payload.web_search_options = {};
@@ -4174,7 +4366,7 @@
       if (d.settings && typeof d.settings === 'object') {
         const keepKey = settings.apiKey;
         const inS = d.settings;
-        ['model', 'effort', 'subject', 'subjectAuto', 'webSearch', 'weaknessAuto', 'customModels', 'maxTokens', 'effortAll', 'autoModel', 'noEffortModels', 'noUsageModels', 'noSearchModels', 'theme', 'fontSize', 'mode', 'baseUrl', 'enhance', 'detail'].forEach(k => {
+        ['model', 'effort', 'subject', 'subjectAuto', 'webSearch', 'weaknessAuto', 'customModels', 'maxTokens', 'effortAll', 'autoModel', 'noEffortModels', 'noUsageModels', 'noSearchModels', 'theme', 'fontSize', 'mode', 'baseUrl', 'enhance', 'detail', 'calcTool', 'noToolModels'].forEach(k => {
           if (inS[k] !== undefined) settings[k] = inS[k];
         });
         if (inS.apiKey && !keepKey) settings.apiKey = inS.apiKey;
@@ -4183,6 +4375,9 @@
         if (!Array.isArray(settings.noEffortModels)) settings.noEffortModels = [];
         if (!Array.isArray(settings.noUsageModels)) settings.noUsageModels = [];
         if (!Array.isArray(settings.noSearchModels)) settings.noSearchModels = [];
+        if (!Array.isArray(settings.noToolModels)) settings.noToolModels = [];
+        if (typeof settings.calcTool !== 'boolean') settings.calcTool = true;
+        if (EFFORT_MODES.indexOf(settings.effort) === -1) settings.effort = 'light';
         if (typeof settings.webSearch !== 'boolean') settings.webSearch = false;
         if (typeof settings.weaknessAuto !== 'boolean') settings.weaknessAuto = false;
         if (typeof settings.subjectAuto !== 'boolean') settings.subjectAuto = true;
@@ -4191,7 +4386,7 @@
         if (['small', 'normal', 'large'].indexOf(settings.fontSize) === -1) settings.fontSize = 'normal';
         if (settings.mode !== 'grade' && settings.mode !== 'hint') settings.mode = '';
         if (ENHANCE_MODES.indexOf(settings.enhance) === -1) settings.enhance = 'auto';
-        if (DETAIL_MODES.indexOf(settings.detail) === -1) settings.detail = 'detail';
+        if (DETAIL_MODES.indexOf(settings.detail) === -1) settings.detail = 'raw';
       }
       if (!currentId || !chats.some(c => c.id === currentId)) {
         currentId = chats.length ? chats.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id : null;
@@ -4629,6 +4824,11 @@
     setMaxTokens.addEventListener('input', () => { settings.maxTokens = setMaxTokens.value.trim(); saveSettings(); });
     setEffortAll.addEventListener('change', () => { settings.effortAll = setEffortAll.checked; saveSettings(); });
     setAutoModel.addEventListener('change', () => { settings.autoModel = setAutoModel.checked; saveSettings(); });
+    if (setCalcTool) setCalcTool.addEventListener('change', () => {
+      settings.calcTool = setCalcTool.checked;
+      saveSettings();
+      toast(settings.calcTool ? '🧮 계산·검산 도구(tools) 켜짐' : '계산·검산 도구 꺼짐 — 일반 텍스트로만 답해', 1600);
+    });
     if (setAutoSubject) setAutoSubject.addEventListener('change', () => {
       settings.subjectAuto = setAutoSubject.checked;
       saveSettings();
@@ -4685,7 +4885,7 @@
       if (!b) return;
       const id = b.dataset.rmmodel;
       settings.customModels = settings.customModels.filter(x => x !== id);
-      if (settings.model === id) settings.model = 'gpt-6.2-sol';
+      if (settings.model === id) settings.model = 'gpt-6.3-astra';
       saveSettings();
       renderCustomModels();
       renderChips();
@@ -4855,6 +5055,9 @@
       kindOfSubject: kindOfSubject,
       webSearchActive: (m) => webSearchActive(m),
       models: () => MODEL_PRESETS.map(m => ({ id: m.id, hint: m.hint, price: m.price.slice() })),
+      calcTools: () => CALC_TOOLS,
+      runCalcExpression: runCalcExpression,
+      apiEffort: apiEffort,
       recommend: () => ({ calc: Object.assign({}, RECOMMEND.calc), audit: Object.assign({}, RECOMMEND.audit) }),
       priceFor: priceFor,
       pending: () => pendingImages.map(it => ({ id: it.id, mode: it.mode, rot: it.rot, label: it.label, width: it.width, height: it.height, ms: it.ms, url: it.url, base: it.base })),

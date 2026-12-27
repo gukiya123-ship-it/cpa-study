@@ -1,7 +1,16 @@
 # CPA 풀이 — 초경량 CPA 문제 풀이 AI 채팅 PWA
 
 문제 사진을 찍어 올리면 풀이 과정과 LaTeX 수식을 풀어주는 모바일 퍼스트 PWA (프레임워크·빌드 없음).
-GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.6)
+GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.7)
+
+## 핵심 기능 (v1.2.7)
+- **쌩(기본) 모드 — 시스템 프롬프트 없음 (v1.2.7, 2026-12-27)**: `detail: 'raw'`가 기본. `buildApiMessages`가 `system` 메시지를 아예 넣지 않고 사용자의 질문(과 `detail: 'high'` 사진)을 그대로 `gpt-6.3-astra`에 보낸다. 설정 「답변 스타일」은 `쌩(기본)` / `상세 풀이` / `간결` 3종(상세·간결은 기존 커스텀 프롬프트 유지, 필요할 때만 선택). `raw`에서는 `wrapAnswerCards`의 `## 🎯 정답` 카드 끌어올림을 건너뛰어 응답을 원문 그대로 표시한다(함정 메모 자동 반영은 기본 OFF 그대로).
+- **기본 모델 `gpt-6.3-astra` · 추론 `light` (v1.2.7)**: APIMaster `aside-test` 키에 `gpt-6.3-astra`가 열렸다(403 해제, 18개 모델). 기본 모델과 과목 추천(`RECOMMEND`) 모두 `gpt-6.3-astra · light`. **UI 표시는 `light`지만 실제 전송값은 `low`** — APIMaster가 `reasoning_effort: "light"`를 400으로 거부하고(`Supported values: none, minimal, low, medium, high, xhigh, max`), astra는 그중 `low·medium·high·xhigh·max`만 지원해 `low`로 매핑한다(`apiEffort()`). 버튼은 `light/medium/high/xhigh`. 기존 기기 저장값은 `cpaStudy.migrated.v127.astraDefault` 플래그로 **1회만** `gpt-6.3-astra · light · raw`로 전환(직접 고른 다른 모델명은 유지).
+- **🧮 계산·검산 도구(function calling, v1.2.7)**: APIMaster `gpt-6.3-astra`가 OpenAI `tools`를 정상 지원(실측 200 · `finish_reason: tool_calls`). 시스템 프롬프트 없이 `tools` 정의 `run_calculation`만 보내고, 모델이 부르면 브라우저에서 허용 함수(`Math.*`·사칙연산·괄호)만으로 안전하게 계산해 `role: tool`로 돌려준다. 최대 4회 루프, 실패·거부(`noToolModels`) 시 자동으로 tools를 빼고 기존 텍스트 응답으로 무중단 폴백. 설정 「🧮 계산·검산 도구」 토글(기본 ON)로 끌 수 있다.
+- **응답 메타 표시 (v1.2.7)**: 요청 헤더 `X-APIMaster-Include-Billing: true`로 받은 `apimaster_billing`을 파싱해 답변 하단에 `ch#386 · 실청구 $0.0002`처럼 실제 채널·fallback·실청구·호출 횟수를 표시한다(`.am-meta`, hover 툴팁에 모델·추론 토큰·실청구).
+- **비용 추정에 5% 수수료 반영**: `APIMASTER_FEE = 1.05` (실호출 청구로 확인: 37 in/82 out 공개단가 $0.0001865 → 실제 청구 $0.000196). 모델 칩 `기본 · 최고 품질 (약 4×)` / `가성비 · 빠름 (1×)`.
+- **KaTeX 수식 렌더링(기존)**: `$…$`, `$$…$$`, `\(…\)`, `\[…\]` + 마크다운 표(표 복사)·코드블록을 그대로 렌더링.
+- 실측(v1.2.7): `gpt-6.3-astra` HTTP 200 · 채널 #386 · fallback false · `reasoning_effort: low` 200 · `xhigh` 200 · tools 왕복 2회 `$0.000472`.
 
 ## 핵심 기능 (v1.2.6)
 - **💾 질문·사진 임시저장 — 나갔다 들어와도 살아 있음(v1.2.6)**:
@@ -93,7 +102,7 @@ GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.6)
 - `index.html`, `styles.css`, `app.js` — 앱 본체 (프레임워크·빌드 없음)
 - `data.js` — 오프라인 공식·기준서 요약 데이터
 - `manifest.webmanifest` — `id: /cpa-study/`, `scope: ./`, standalone
-- `sw.js` — 캐시 `cpa-study-v1.2.5`, 껍데기·CDN만 캐시, AI API는 캐시 안 함
+- `sw.js` — 캐시 `cpa-study-v1.2.7`, 껍데기·CDN만 캐시, AI API는 캐시 안 함
 - `icon-192.png`, `icon-512.png`, `icon-180.png`
 
 ## 사용 방법
@@ -102,9 +111,9 @@ GitHub Pages: <https://gukiya123-ship-it.github.io/cpa-study/> (현재 v1.2.6)
 3. 질문만 입력하면 과목을 자동 분류하고 추천 모델·추론을 넣어 필요하면 상단 🌐 버튼으로 최신 개정을 검색한다(v1.2.5 기본 OFF). 사진은 최대 4장까지.
 
 ## 비용 추정 기준
-APIMaster 최저 General API 단가(USD / 1M 토큰, 2026-12-25 기준)로 계산한 추정치이며, 캐시 토큰은 입력가의 10%로 계산합니다.
-- `gpt-6.2-sol` $0.1073 / $0.5366
-- `gpt-6.3-astra` $0.4172 / $2.0860 (4×)
+APIMaster 공개 단가(USD / 1M 토큰, 2026-12-27 기준) + default 그룹 5% 서비스 수수료로 계산한 추정치이며, 캐시 토큰은 입력가의 10%로 계산합니다.
+- `gpt-6.3-astra` $0.4172 / $2.0860 (약 4×, 기본)
+- `gpt-6.2-sol` $0.1073 / $0.5366 (1×)
 - `claude-sonnet-5-5` $0.6367 / $3.1835 (6×)
 - `claude-sonnet-5-6` $0.6367 / $3.1835 (6×)
 - `claude-opus-5-6` $1.5242 / $7.6210 (14×)

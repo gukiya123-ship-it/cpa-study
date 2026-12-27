@@ -1785,3 +1785,12 @@ button { cursor: pointer; }
 .md h2 { font-weight: 800; }
 .md h3 { font-weight: 780; }
 .md blockquote { color: var(--quote-ink); }
+
+/* v1.2.7: 계산 검산 도구 로그 · APIMaster 실제 응답 메타 */
+.tool-log { display: flex; flex-direction: column; gap: 4px; margin: 0 0 8px; padding: 7px 9px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; font-size: 11.5px; }
+.tool-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; line-height: 1.45; }
+.tool-name { color: var(--primary-ink); font-weight: 700; white-space: nowrap; }
+.tool-expr { font-family: var(--mono); font-size: 11px; background: var(--surface); border: 1px solid var(--line-soft); border-radius: 6px; padding: 0 5px; word-break: break-all; }
+.tool-res { color: var(--muted); }
+.tool-res b { color: var(--text); font-variant-numeric: tabular-nums; }
+.msg-foot .am-meta { color: var(--faint); font-size: 10.5px; font-family: var(--mono); white-space: nowrap; }
