@@ -2,7 +2,7 @@
   "id": "/cpa-study/",
   "name": "CPA 풀이",
   "short_name": "CPA 풀이",
-  "description": "CPA 문제 사진을 올리면 풀이와 계산식을 바로 풀어주는 AI 채팅 앱",
+  "description": "CPA 문제 사진을 올리면 풀이와 계산식을 바로 풀어주고, 틀린 답안은 오답 부검(처음 틀린 줄 + 원인 1개)으로 기록하는 AI 채팅 앱",
   "lang": "ko",
   "dir": "ltr",
   "start_url": "./",

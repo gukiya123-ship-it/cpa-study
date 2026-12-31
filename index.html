@@ -28,7 +28,7 @@
 })();
 </script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
-<link rel="stylesheet" href="./styles.css?v=1.3.5">
+<link rel="stylesheet" href="./styles.css?v=1.4.0">
 </head>
 <body>
 <div class="app" id="app">
@@ -65,6 +65,10 @@
       <button type="button" id="tempExit" class="link-btn">일반 채팅으로</button>
     </div>
     <div class="project-bar" id="projectBar" hidden></div>
+    <div class="pm-bar" id="pmBar" hidden>
+      <span><b>오답 부검 모드</b> · 보내면 AI가 <b>처음 틀린 줄 + 원인 1개</b>만 짚어서 노트에 저장해</span>
+      <button type="button" id="pmCancel" class="link-btn">취소</button>
+    </div>
     <div class="attach-row" id="attachRow" hidden></div>
     <div class="composer" id="composer">
       <button class="icon-btn attach-btn" id="btnPhoto" type="button" title="첨부" aria-label="첨부">
@@ -102,6 +106,10 @@
     <button class="drawer-new" id="drawerNew" type="button">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
       새 대화
+    </button>
+    <button class="drawer-new pm-entry" id="drawerPostmortem" type="button">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 12h10M4 19h7"/><circle cx="18" cy="17" r="3.2"/><path d="M20.4 19.4L22 21"/></svg>
+      오답 부검 노트 <span class="pm-badge" id="pmBadge">0</span>
     </button>
     <div class="drawer-projects" id="drawerProjects">
       <div class="drawer-sec-head">
@@ -153,6 +161,10 @@
       <button class="opt attach-opt" id="attachFile" type="button">
         <span class="opt-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></span>
         <span class="opt-text"><b>파일</b><span>txt · md · csv · json 텍스트 파일</span></span>
+      </button>
+      <button class="opt attach-opt" id="attachPostmortem" type="button">
+        <span class="opt-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5M8 10.5h5M10.5 8v5"/></svg></span>
+        <span class="opt-text"><b>오답 부검</b><span>틀린 풀이 사진 → 처음 틀린 줄 + 원인 1개 판정·노트 저장</span></span>
       </button>
     </div>
   </section>
@@ -352,7 +364,7 @@
     </div>
     <button class="btn danger" id="btnClearAll" type="button">대화 기록 모두 지우기</button>
     <p class="sheet-note">키는 이 기기 브라우저(localStorage)에만 저장돼요. 서버·GitHub에는 올라가지 않아요.</p>
-    <p class="sheet-ver" id="sheetVer">CPA 풀이 v1.3.5</p>
+    <p class="sheet-ver" id="sheetVer">CPA 풀이 v1.4.0</p>
   </section>
 </div>
 
@@ -369,6 +381,34 @@
       <button class="btn small" id="btnPromptRestore" type="button">강사(기본)로 복원</button>
       <button class="btn small" id="btnPromptClose" type="button">닫기</button>
     </div>
+  </section>
+</div>
+
+<!-- 오답 부검 노트 시트 (v1.4.0) -->
+<div class="sheet-wrap" id="postmortemSheet" hidden>
+  <div class="sheet-backdrop" data-close="postmortem"></div>
+  <section class="sheet pm-sheet" role="dialog" aria-label="오답 부검 노트">
+    <div class="sheet-handle"></div>
+    <div class="pm-head">
+      <h3>오답 부검 노트</h3>
+      <button class="link-btn" type="button" id="pmClose">닫기</button>
+    </div>
+    <div class="pm-start">
+      <button class="btn small pm-start-btn" type="button" id="pmPickPhoto">풀이 사진 넣기</button>
+      <button class="btn small pm-start-btn" type="button" id="pmPickCamera">카메라로 찍기</button>
+    </div>
+    <p class="sheet-note pm-start-note">틀린 풀이·답안 사진을 넣고 보내면 AI가 <b>처음 틀린 줄 + 원인 1개</b>만 짚어서 여기에 저장해. (사진 1장, 30초 컷)</p>
+    <div class="pm-summary" id="pmSummary"></div>
+    <div class="chip-wrap pm-filter" id="pmFilter"></div>
+    <div class="pm-list" id="pmList"></div>
+    <button class="btn small pm-manual-toggle" type="button" id="pmManualToggle">+ 직접 기록</button>
+    <div class="pm-manual" id="pmManual" hidden>
+      <div class="field"><label for="pmManualLine">처음 틀린 줄</label><input id="pmManualLine" type="text" maxlength="160" placeholder="예: 이자비용을 (1+r)² 로 나눔" autocomplete="off"></div>
+      <div class="field"><label for="pmManualReason">이유 (선택)</label><input id="pmManualReason" type="text" maxlength="200" placeholder="한 줄로 적으면 돼" autocomplete="off"></div>
+      <div class="field"><label>원인 1개</label><div class="chip-wrap" id="pmManualCauses"></div></div>
+      <div class="sheet-btn-row"><button class="btn small" type="button" id="pmManualSave">노트에 저장</button><button class="btn small" type="button" id="pmManualCancel">취소</button></div>
+    </div>
+    <p class="sheet-note">복습: 맞힘 두 번 → 졸업 · 또 틀림 → 다시 복습 전. 노트는 이 기기에만 저장돼.</p>
   </section>
 </div>
 
@@ -396,6 +436,6 @@
 
 <script defer src="https://cdn.jsdelivr.net/npm/marked@18.4.4/lib/marked.umd.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"></script>
-<script defer src="./app.js?v=1.3.5"></script>
+<script defer src="./app.js?v=1.4.0"></script>
 </body>
 </html>

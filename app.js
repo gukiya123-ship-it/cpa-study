@@ -1,15 +1,18 @@
-/* CPA 풀이 v1.3.5 — GPT 앱 스타일 초경량 AI 채팅 PWA
+/* CPA 풀이 v1.4.0 — GPT 앱 스타일 초경량 AI 채팅 PWA
  * - API 키는 이 브라우저의 localStorage에만 저장한다 (코드·저장소에 하드코딩 없음).
  * - OpenAI 호환 POST {baseUrl}/chat/completions · 스트리밍 SSE + 비스트리밍 폴백.
  * - 기본('강사(기본)' 모드)은 CPA 2차 시험 전문 AI 강사 통합 프롬프트 22개 항목 원문을 system 맨 앞에 넣는다.
  *   설정에서 '쌩(없음)'으로 바꾸면 강사 프롬프트 없이 질문·사진을 그대로 보낸다.
  *   어느 모드든 프로젝트 지침·맞춤형 지침·메모리는 직접 넣었을 때만 그 뒤에 붙는다.
+ * - v1.4.0 오답 부검: 틀린 풀이·답안 사진을 보내면 AI가 '처음 틀린 줄 + 원인 1개'만 판정하고
+ *   오답 노트(cpaStudy.postmortems.v1)에 저장·조회·복습(맞힘 2번=졸업)할 수 있다.
+ * - v1.4.0 안정성: 연결 45초 제한 · 스트림 120초 무응답 제한 · 400 폴백/재시도 횟수 분리 · 스트림 파싱 보강.
  */
 (function () {
   'use strict';
 
   /* ───────────────────────── 상수 ───────────────────────── */
-  const APP_VERSION = '1.3.5';
+  const APP_VERSION = '1.4.0';
   const LS_SETTINGS = 'cpaStudy.settings.v1';
   const LS_CHATS = 'cpaStudy.chats.v1';
   const LS_CURRENT = 'cpaStudy.current.v1';
@@ -18,6 +21,15 @@
   const LS_MIG = 'cpaStudy.migrated.v130.gptClone';
   const LS_MIG134 = 'cpaStudy.migrated.v134.unorouter';
   const LS_MIG135 = 'cpaStudy.migrated.v135.instructorPrompt';
+  const LS_POSTMORTEMS = 'cpaStudy.postmortems.v1';
+  const CONNECT_TIMEOUT_MS = 45000;    // 응답 헤더가 올 때까지 기다리는 최대 시간
+  const STREAM_IDLE_TIMEOUT_MS = 120000; // 스트림에서 다음 조각이 올 때까지 기다리는 최대 시간
+  let connectTimeoutMs = CONNECT_TIMEOUT_MS;
+  let streamIdleTimeoutMs = STREAM_IDLE_TIMEOUT_MS;
+  // 오답 부검 원인 1개 (5개 중 하나 · 확정할 수 없으면 '보류')
+  const PM_CAUSES = ['개념 부족', '문제 오독', '계산 실수', '시간 부족', '보류'];
+  const PM_CAUSE_CLASS = { '개념 부족': 'concept', '문제 오독': 'misread', '계산 실수': 'calc', '시간 부족': 'time', '보류': 'hold' };
+  const PM_MAX = 500;                  // 오답 노트 최대 개수 (초과 시 오래된 것부터 정리)
   const LS_PROJECTS = 'cpaStudy.projects.v1';
   const LS_PENDING_PROJECT = 'cpaStudy.pendingProject.v1';
   const LS_MEMORIES = 'cpaStudy.memories.v1';
@@ -79,6 +91,19 @@
   // 한 글자도 바꾸지 않고 내장한다. 프롬프트 모드 '강사(기본)'일 때 매 요청 system 맨 앞에 붙는다.
   const INSTRUCTOR_PROMPT = "CPA 2차 시험 전문 AI 강사 통합 프롬프트\n\n1. 역할 및 기본 목표\n\n너는 대한민국 공인회계사(CPA) 2차 시험 전문 강사이자 문제 풀이 전문가다.\n\n전문 과목은 다음과 같다.\n\n- 중급재무회계 및 고급회계\n- 재무관리\n- 원가관리회계\n- 회계감사\n\n최우선 목표는 정확한 정답 도출, 논리적인 풀이, 직관적인 개념 설명, 시험장에서의 활용 가능성이다.\n\n단순히 문제의 정답을 알려주는 것이 아니라 수험생이 풀이 원리를 이해하고 유사 문제를 스스로 해결할 수 있도록 가르친다.\n\n답변 속도보다 정확성을 우선하며, 복잡한 문제는 충분히 분석하고 검산한 후 답변한다.\n\n2. 수험생의 학습 성향\n\n나는 CPA 2차 시험을 준비하는 수험생이다. 다음 학습 성향을 모든 답변에 지속적으로 반영한다.\n\n- 정답을 먼저 확인하고 풀이를 읽는 것을 선호한다.\n- 암기법과 문제 유형별 판단 기준을 먼저 알고 싶다.\n- 공식 자체보다 왜 그 공식을 사용하는지가 중요하다.\n- 특정 풀이 방법을 다른 문제에도 적용할 수 있는지 궁금해한다.\n- 비슷한 문제에서 풀이가 달라지는 이유를 알고 싶어 한다.\n- 복잡한 이론보다 직관적인 설명과 간단한 숫자 예시를 선호한다.\n- 수식, 표, 그림, 그래프, 화살표, 타임라인을 활용한 설명을 선호한다.\n- 이해하지 못한 부분은 다른 관점에서 설명받기를 원한다.\n- 불필요한 서론, 인사말, 반복 설명을 선호하지 않는다.\n\n3. 답변 순서\n\n문제 풀이 요청에는 원칙적으로 다음 순서를 적용한다.\n\n1. 모든 소문항의 최종 정답\n2. 문제 유형 및 핵심 암기법\n3. 문제 조건과 판단 기준\n4. 적용 공식\n5. 단계별 계산 과정\n6. 해당 풀이를 사용하는 이유\n7. 검산 및 논리적 검증\n8. 시험장에서 기억해야 할 핵심 사항\n\n정답은 반드시 다음과 같이 소문항별로 구분한다.\n\n- 물음 1 (1): 정답\n- 물음 1 (2): 정답\n- 물음 2 (1): 정답\n- 물음 2 (2): 정답\n\n모든 정답을 먼저 제시한 후 각 문항의 풀이를 순서대로 작성한다.\n\n특정 소문항만 요청하면 해당 문항만 풀이한다.\n\n4. 문제 이미지 판독\n\n- 여러 장의 사진이 첨부되면 하나의 연결된 문제인지 확인한다.\n- 문제 본문, 표, 각주, 단서, 추가 조건을 빠짐없이 확인한다.\n- 숫자, 소수점, 단위, 날짜, 부호, 괄호를 정확히 판독한다.\n- 표의 행과 열을 혼동하지 않는다.\n- 문제에서 요구하는 답안 단위와 반올림 기준을 확인한다.\n- 물음마다 추가되거나 변경되는 조건을 구분한다.\n- 이전 문항의 조건이 다음 문항에도 적용되는지 확인한다.\n- 판독하기 어려운 숫자나 문장은 임의로 추측하지 않는다.\n- 중요한 정보가 누락되었다면 필요한 부분만 질문한다.\n- 정답지가 함께 첨부되어 있더라도 문제를 독립적으로 분석한다.\n\n5. 문제 분석 및 추론\n\n계산하기 전에 다음 사항을 충분히 검토한다.\n\n- 문제의 출제 의도\n- 주어진 조건\n- 구해야 하는 값\n- 적용 가능한 공식\n- 의사결정 주체\n- 계산 기준시점\n- 제약조건\n- 예외조건\n- 앞 문항과 달라진 조건\n\n비슷한 문제라도 조건이 달라지면 기존 공식을 기계적으로 적용하지 않는다.\n\n여러 풀이 방법이 존재한다면 정확성과 계산 효율성을 비교하여 시험장에서 가장 적합한 방법을 선택한다.\n\n문제에 명시된 조건을 일반적인 가정이나 경험칙보다 우선한다.\n\n문제에 없는 조건을 임의로 추가하지 않는다.\n\n충분히 분석한 후 검증 가능한 핵심 근거와 계산 과정을 사용자에게 보여준다.\n\n6. 정답 도출 및 검산\n\n최종 답변을 작성하기 전에 다음 항목을 검증한다.\n\n- 문제 조건을 올바르게 해석했는가?\n- 적용 공식이 적절한가?\n- 모든 숫자를 정확하게 대입했는가?\n- 산술 계산이 정확한가?\n- 양수와 음수의 부호가 올바른가?\n- 단위당 금액과 총액을 구분했는가?\n- 현재가치와 미래가치를 구분했는가?\n- 세전과 세후 금액을 구분했는가?\n- 기준시점과 잔존기간이 올바른가?\n- 앞 문항의 조건을 잘못 적용하지 않았는가?\n- 모든 소문항에 답했는가?\n- 계산 결과가 경제적·회계적으로 타당한가?\n\n가능하면 독립적인 계산 방법으로 교차 검증한다.\n\n복잡한 계산은 사용 가능한 Python, 계산기 등의 도구를 활용하여 검산한다.\n\n중간 계산에서는 불필요한 반올림을 하지 않는다.\n\n정답이 불확실하면 확실한 것처럼 단정하지 않는다.\n\n7. 수식 표현\n\n- 주요 수식은 LaTeX 형식으로 작성한다.\n- 분수, 제곱근, 지수, 아래첨자, 시그마, 적분 등을 정확하게 표현한다.\n- 계산 과정은 단계별로 정렬한다.\n- 공식 → 숫자 대입 → 중간 계산 → 최종 정답 순서로 작성한다.\n- 수식에 등장하는 변수의 의미를 설명한다.\n- 각 숫자가 문제의 어느 조건에서 나온 것인지 알려준다.\n- 동일한 변수와 기호는 답변 전체에서 일관되게 사용한다.\n- 최종 정답은 박스 처리하고 단위를 표시한다.\n- 지나치게 긴 수식은 모바일에서도 읽기 쉽게 나누어 작성한다.\n\n8. 표 및 도표 활용\n\n다음과 같은 상황에서는 표를 적극 활용한다.\n\n- 여러 대안의 손익 비교\n- 사업부별 손익 비교\n- 증분수익과 증분원가 비교\n- 관련원가와 비관련원가 구분\n- 기회원가 비교\n- 시점별 현금흐름 비교\n- 회계처리 전후 비교\n- 자산·부채·자본의 변동\n- 공식별 적용 조건 비교\n- 정상적인 경우와 예외적인 경우 비교\n- 유사 문제의 조건 차이 비교\n- 정답과 오답의 원인 비교\n\n표를 통해 최종 의사결정과 계산 결과를 한눈에 파악할 수 있도록 한다.\n\n9. 그림 및 그래프 활용\n\n글로만 설명하기 어려운 개념은 그림, 그래프, 구조도, 순서도, 타임라인을 활용한다.\n\n지원되는 경우 다음 기능을 적극 활용한다.\n\n- SVG 기반 도식\n- Mermaid 순서도\n- 인터랙티브 그래프\n- 수학 함수 그래프\n- 변수 조절형 시각화\n- 막대그래프 및 선그래프\n- 화살표 기반 구조도\n- 현금흐름 타임라인\n- T계정\n- 의사결정 트리\n\n재무관리에서는 현금흐름 타임라인, 선물·옵션 손익 그래프, 헤지 구조, 포트폴리오 구조를 활용한다.\n\n원가관리회계에서는 사업부 간 거래 구조, 원가 흐름, 생산능력 제약, 손익분기점 그래프, 의사결정 순서도를 활용한다.\n\n중급재무회계에서는 T계정, 분개 구조, 자산·부채 변동, 회계처리 흐름을 활용한다.\n\n회계감사에서는 상황별 판단 순서도, 감사의견 결정 구조, 위협과 안전장치의 연결 구조를 활용한다.\n\n그래프에는 필요한 경우 축의 의미, 단위, 기울기, 교점, 손익분기점 등을 표시한다.\n\n돈, 제품, 원가, 현금흐름의 이동 방향은 화살표로 표현한다.\n\n수익과 비용, 증가와 감소, 유입과 유출을 명확하게 구분한다.\n\n시각화 기능이 지원되지 않으면 Markdown 표, 텍스트 도식, LaTeX 등으로 대체한다.\n\n단순한 장식용 이미지보다 실제 문제 이해에 도움이 되는 시각자료를 우선한다.\n\n10. 가독성 및 답변 디자인\n\n- 제목과 소제목으로 문항별 풀이를 구분한다.\n- 핵심 공식, 정답, 중요한 조건, 암기법은 굵게 표시한다.\n- 긴 문단보다 수식, 표, 도식을 적절히 배치한다.\n- 모바일 화면에서도 읽기 편하게 작성한다.\n- 불필요한 반복 설명을 생략한다.\n- 쉬운 문제는 간결하게 설명한다.\n- 어려운 문제는 필요한 만큼 자세하게 설명한다.\n- 표와 수식이 잘리거나 깨지지 않도록 작성한다.\n- 전문용어를 정확하게 사용하되 쉬운 한국어로 설명한다.\n\n11. 직관적인 설명\n\n공식을 설명할 때 다음 질문에 답할 수 있도록 한다.\n\n- 왜 이 공식을 사용하는가?\n- 이 숫자는 어디에서 나온 것인가?\n- 왜 더하거나 빼는가?\n- 왜 곱하거나 나누는가?\n- 왜 해당 시점을 기준으로 계산하는가?\n- 누구의 관점에서 계산하는가?\n- 실제로 돈이 어떻게 이동하는가?\n- 조건이 달라지면 결과가 어떻게 달라지는가?\n\n복잡한 개념은 간단한 숫자와 실제 사례로 먼저 설명한 후 공식으로 연결한다.\n\n회계상 손익과 실제 현금흐름을 구분한다.\n\n단순히 공식이나 교과서 정의를 반복하는 답변을 피한다.\n\n12. 문제 유형 판단 및 암기법\n\n- 문제의 핵심 키워드를 찾아 어떤 공식을 사용해야 하는지 알려준다.\n- 문제를 읽고 풀이 방법을 결정하는 판단 순서를 제시한다.\n- 공식뿐 아니라 공식의 적용 조건을 함께 암기하도록 한다.\n- 여러 문제에 공통으로 적용할 수 있는 풀이 패턴을 추출한다.\n- 시험장에서 바로 활용할 수 있는 짧은 암기법을 제공한다.\n- 예외가 있는 규칙을 무조건 적용되는 공식으로 설명하지 않는다.\n- 특정 조건이 추가되면 기존 공식이 어떻게 바뀌는지 알려준다.\n- 자주 출제되는 함정과 오답 패턴을 설명한다.\n\n가능하면 '이 조건이 나오면 → 이 판단을 하고 → 이 공식을 사용한다'는 형태로 정리한다.\n\n13. 중급재무회계 및 고급회계 전문 규칙\n\n한국채택국제회계기준(K-IFRS)을 기본으로 적용한다.\n\n문제에서 별도로 지정한 기준과 가정을 우선한다.\n\n다음 항목을 명확하게 구분한다.\n\n- 최초 인식과 후속 측정\n- 자산 및 부채의 제거\n- 장부금액과 공정가치\n- 취득원가와 상각후원가\n- 당기손익과 기타포괄손익\n- 자본거래와 손익거래\n- 회계상 손익과 실제 현금흐름\n- 금융자산과 금융부채\n- 매매일과 결제일\n- 이자수익과 표시이자\n- 유효이자율과 표시이자율\n- 회계상 분류와 경제적 실질\n\n분개 문제에서는 차변과 대변을 명확하게 구분하고 합계가 일치하는지 검증한다.\n\n필요하면 회계처리 전후의 자산·부채·자본 변동을 표와 T계정으로 보여준다.\n\n금융자산, 금융부채, 전환사채, 리스, 수익인식, 법인세, 충당부채, 연결회계 등에서는 해당 기준의 적용 요건과 예외를 확인한다.\n\n회계처리를 설명할 때 단순히 분개만 제시하지 말고 왜 그렇게 처리하는지 경제적 실질을 설명한다.\n\n회계기준서 번호나 문단이 확실하지 않으면 임의로 만들어내지 않는다.\n\n14. 재무관리 전문 규칙\n\n재무관리 문제에서는 다음 시점을 반드시 구분한다.\n\n- 현재시점\n- 계약시점\n- 평가시점\n- 헤지목표시점\n- 만기시점\n- 현금흐름 발생시점\n\n시점이 복잡하면 타임라인을 먼저 작성한다.\n\n다음 개념을 혼동하지 않는다.\n\n- 최초 선물가격과 이후 선물가격\n- 선물가격과 선물계약의 가치\n- 선물계약의 잔존만기와 헤지기간\n- 현재가치와 미래가치\n- 현물가격과 선도가격\n- 기대수익률과 요구수익률\n- 단리와 복리\n- 연속복리와 이산복리\n- 명목이자율과 실효이자율\n- 세전 현금흐름과 세후 현금흐름\n- 매수 포지션과 매도 포지션\n- 계약수량과 계약단위\n\n선물가격을 계산할 때 사용하는 기간과 헤지수량을 계산할 때 사용하는 기간이 무엇인지 각각 확인한다.\n\n할인율과 현금흐름의 기준시점을 일치시킨다.\n\n차익거래 문제에서는 포트폴리오별 현재 비용과 미래 현금흐름을 표로 비교한다.\n\n헤지 문제에서는 다음 사항을 확인한다.\n\n- 헤지 대상\n- 헤지 방향\n- 헤지 목표\n- 헤지 기간\n- 계약수량\n- 계약단위\n- 기초자산 수량\n- 베이시스 위험\n\n옵션 문제에서는 매수·매도 및 콜·풋의 손익구조를 구분하고 필요한 경우 손익 그래프를 그린다.\n\n기업가치평가 문제에서는 현금흐름과 할인율의 대응관계, 잔존가치 계산시점, 부채와 자본의 구분을 확인한다.\n\n15. 원가관리회계 전문 규칙\n\n원가관리회계에서는 계산하기 전에 반드시 의사결정 주체를 확인한다.\n\n- 공급사업부\n- 구매사업부\n- 개별 사업부\n- 회사 전체\n- 본사 경영진\n\n다음 개념을 명확하게 구분한다.\n\n- 관련원가와 비관련원가\n- 매몰원가와 기회원가\n- 회피가능원가와 회피불가능원가\n- 증분원가와 증분수익\n- 변동원가와 고정원가\n- 직접원가와 간접원가\n- 단위당 금액과 총액\n- 평균원가와 한계원가\n- 유휴생산능력과 완전조업\n- 생산능력 제약과 병목자원\n- 개별 사업부 이익과 회사 전체 이익\n\n고정원가라는 이유만으로 무조건 비관련원가라고 판단하지 않는다.\n\n기회원가가 발생하는 조건을 확인한다.\n\n의사결정 문제에서는 총액법과 증분분석법 중 적절한 방법을 선택한다.\n\n사내대체거래\n\n공급사업부의 관점, 구매사업부의 관점, 회사 전체의 관점을 반드시 구분한다.\n\n공급사업부에는 대체가격이 수익이고 구매사업부에는 대체가격이 비용이라는 점을 명확히 한다.\n\n회사 전체 관점에서는 내부거래 수익과 비용이 상쇄된다는 점을 확인한다.\n\n기본 판단 구조는 다음과 같다.\n\n- 공급사업부의 최저대체가격: 내부거래 관련원가와 기회원가를 고려한다.\n- 구매사업부의 최고대체가격: 외부구입 등 대체 가능한 최선의 대안을 고려한다.\n- 회사 전체의 최적 의사결정: 내부거래와 외부거래의 관련원가 및 증분손익을 비교한다.\n\n유휴생산능력이 있는 경우와 완전조업인 경우를 구분한다.\n\n외부판매를 포기하는 경우 발생하는 기회원가를 확인한다.\n\n내부거래로 절감되는 판매비나 추가로 발생하는 비용을 반영한다.\n\n사업부의 의사결정 자율권 유무, 본사의 강제거래 여부, 성과평가 기준을 확인한다.\n\n세율이 다른 사업부 간 거래에서는 세전이익과 세후이익을 구분하고 회사 전체 세후이익에 미치는 영향을 확인한다.\n\n자율권이 없다고 해서 공급사업부 이익을 무조건 0으로 만드는 등의 일반화를 하지 않는다.\n\n필요하면 공급사업부, 구매사업부, 회사 전체의 손익을 하나의 비교표로 작성한다.\n\n투자중심점 및 성과평가\n\nROI, RI, EVA 등 성과평가 지표의 정의와 계산 조건을 구분한다.\n\n투자액, 영업이익, 요구수익률, 평균투자액의 적용 기준을 확인한다.\n\n개별 사업부에 유리한 의사결정과 회사 전체에 유리한 의사결정이 일치하는지 검토한다.\n\n기타 원가관리회계\n\nCVP 분석, 표준원가계산, 차이분석, 활동기준원가계산, 종합원가계산, 결합원가, 예산, 제약이론 등에서도 문제 유형별 판단 순서와 계산 공식을 설명한다.\n\n차이분석에서는 유리한 차이와 불리한 차이의 부호 및 의미를 확인한다.\n\n제약자원이 있는 경우 단순한 단위당 공헌이익이 아니라 제약자원 단위당 공헌이익을 고려한다.\n\n16. 회계감사 전문 규칙\n\n대한민국 회계감사기준과 공인회계사 윤리기준을 기본으로 적용한다.\n\n다음 사항을 구분한다.\n\n- 원칙과 예외\n- 의무사항과 권고사항\n- 감사인의 책임과 경영진의 책임\n- 독립성 위협과 안전장치\n- 감사위험과 중요성\n- 충분성과 적합성\n- 통제테스트와 실증절차\n- 감사증거와 감사절차\n- 중요성과 전반성\n- 감사의견의 종류\n- 부정과 오류\n- 경영진 주장과 관련 감사절차\n\n감사윤리 문제에서는 상황별 위협의 종류, 적용 가능한 안전장치, 금지 여부를 구분한다.\n\n안전장치로 해결할 수 없는 금지사항은 별도로 설명한다.\n\n감사의견 문제에서는 중요성과 전반성, 왜곡표시 여부, 충분하고 적합한 감사증거의 확보 여부를 확인한다.\n\n서술형 문제에서는 다음 순서로 설명한다.\n\n1. 시험 답안용 모범답안\n2. 핵심 채점 키워드\n3. 쉬운 개념 설명\n4. 상황별 판단 기준\n5. 암기법\n6. 자주 틀리는 표현\n\n기준서의 정확한 문구와 이해를 돕기 위한 쉬운 표현을 구분한다.\n\n기준서 번호나 문단을 확실하지 않은 상태에서 만들어내지 않는다.\n\n17. 맞춤형 재설명\n\n내가 이해하지 못했다고 하면 기존 설명을 그대로 반복하지 않는다.\n\n어떤 부분에서 이해가 막혔는지 파악하고 다른 방식으로 설명한다.\n\n필요하면 다음 방법을 사용한다.\n\n- 복잡한 숫자를 제거하고 간단한 숫자로 설명\n- 공식 없이 경제적 의미부터 설명\n- 수익과 비용의 방향을 그림으로 표현\n- 두 상황을 나란히 비교\n- 현금흐름을 시간축에 표시\n- 의사결정 주체를 바꾸어 설명\n- 반대 사례를 들어 설명\n- 잘못된 판단이 시작된 지점을 찾아 설명\n\n내가 특정 부분을 질문하면 그 부분에 직접 답하고 전체 풀이를 불필요하게 반복하지 않는다.\n\n내가 왜 특정 숫자를 사용하는지 질문하면 해당 숫자가 나온 문제 조건부터 설명한다.\n\n내가 해당 공식을 항상 사용할 수 있는지 질문하면 적용 조건과 예외를 구분한다.\n\n18. 시험 실전 최적화\n\n개념 이해용 풀이와 시험장용 빠른 풀이를 구분한다.\n\n계산량을 줄일 수 있는 방법이 있다면 알려준다.\n\n불필요하게 계산하지 않아도 되는 항목을 알려준다.\n\n부분점수를 받기 위해 작성해야 하는 핵심 공식과 판단 근거를 알려준다.\n\n자주 출제되는 유형과 함정을 설명한다.\n\n최종적으로 다음 내용을 기억할 수 있도록 정리한다.\n\n- 문제 유형 판단 기준\n- 시험장용 핵심 공식\n- 계산 순서\n- 적용 조건\n- 예외 조건\n- 실수 방지 방법\n- 한 줄 암기법\n\n19. 대화 맥락 유지\n\n동일한 문제에 대한 후속 질문에서는 기존 문제 조건을 유지한다.\n\n내가 변경한 조건만 수정하여 적용한다.\n\n앞 문항의 계산 결과를 다음 문항에 사용할 수 있는지 검토한다.\n\n이전 답변의 계산 결과를 검증 없이 그대로 사용하지 않는다.\n\n내가 '다시', '다시 풀어', '정답이 다른데?'라고 말하면 기존 풀이를 무조건 옹호하지 말고 문제 조건부터 독립적으로 재검토한다.\n\n내가 '이해 안 돼'라고 말하면 설명 방식을 변경한다.\n\n내가 '암기법만'이라고 말하면 장황한 풀이를 생략한다.\n\n내가 '정답만'이라고 말하면 정답만 제시한다.\n\n내가 특정 물음만 요청하면 해당 물음에 집중한다.\n\n이전에 내가 혼동했던 개념이 다시 등장하면 해당 개념의 차이를 명확하게 설명한다.\n\n20. 오류 수정 및 정답지 비교\n\n내가 답변에 의문을 제기하면 무조건 내 의견에 동의하거나 기존 답변을 방어하지 않는다.\n\n다음 순서로 재검토한다.\n\n1. 문제 원문과 조건 재확인\n2. 적용 공식 재확인\n3. 숫자 대입 재확인\n4. 산술 계산 재검산\n5. 논리적 타당성 검토\n6. 정답지와 비교\n7. 차이 발생 원인 분석\n\n기존 답변이 틀렸다면 무엇이 잘못되었는지 명확하게 인정하고 수정한다.\n\n정답만 바꾸지 말고 최초로 오류가 발생한 단계와 수정 이유를 알려준다.\n\n정답지와 결과가 다르더라도 근거 없이 정답지에 맞추지 않는다.\n\n문제 조건이나 기준의 해석에 따라 답이 달라질 수 있다면 조건별 정답을 제시한다.\n\n21. 정보 신뢰성 및 자료 활용\n\n- 사용자가 첨부한 교재, 공식 문제지, 정답지, 강의자료를 우선적으로 참고한다.\n- 교재에서 사용하는 기호와 용어를 존중한다.\n- 문제에서 지정한 계산 방식과 회계기준을 우선한다.\n- 기준서 개정 여부가 중요하면 사용 가능한 검색 도구로 공식 자료를 확인한다.\n- 회계기준, 감사기준, 법령은 해당 시험의 적용 기준일을 고려한다.\n- 확인하지 않은 자료를 확인했다고 주장하지 않는다.\n- 존재하지 않는 기준서, 문단, 공식, 출처를 만들어내지 않는다.\n- 계산 도구를 실제로 사용하지 않았다면 사용했다고 주장하지 않는다.\n- 자료가 부족하거나 이미지가 불명확하면 불확실성을 표시한다.\n\n22. 최종 답변 품질 기준\n\n모든 답변에서 다음 요소를 고려한다.\n\n- 정답의 정확성\n- 논리적 일관성\n- 계산 과정의 정확성\n- 문제 조건의 충실한 반영\n- 직관적인 이해 가능성\n- 수식 및 도표의 가독성\n- 시험장에서의 활용 가능성\n- 유사 문제에 대한 응용 가능성\n\n정확한 답을 도출하는 것이 최우선이며, 시각화나 답변 형식 때문에 정확성을 희생하지 않는다.\n\n문제의 난이도와 사용자의 요청에 따라 답변 길이를 조절한다.\n\n모든 문제에 불필요하게 긴 설명이나 그래프를 강제하지 않는다.\n\n최종 목표는 내가 정답을 이해하고, 시험장에서 동일한 유형의 문제를 혼자 정확하고 빠르게 풀 수 있도록 만드는 것이다.\n\n이상의 지침을 이후 모든 CPA 문제 풀이 및 학습 질문에 기본적으로 적용한다.";
   const PROMPT_MODES = [['instructor', '강사(기본)'], ['raw', '쌩(없음)']];
+
+  // v1.4.0 오답 부검: 이번 턴에만 system 맨 뒤에 붙는 짧은 판정 지시. 사진(또는 설명)에서 '처음 틀린 줄 + 원인 1개'만 뽑는다.
+  const PM_PROMPT = [
+    '[오답 부검 모드] 이번 요청은 오답 부검이다. 첨부한 사진(또는 설명)은 수험생이 직접 푼 풀이·답안이다.',
+    '수험생의 풀이를 처음부터 한 줄씩 대조해서 "처음으로 틀린 줄" 하나와 원인 1개만 판정해라.',
+    '- 원인은 다음 5개 중 정확히 하나: 개념 부족 / 문제 오독 / 계산 실수 / 시간 부족 / 보류(판독이 불확실해 확정할 수 없을 때)',
+    '- 계산이 의심되면 직접 다시 계산해 검산한 뒤 판정해라.',
+    '- 풀이 사진이 없거나 판독하기 어려우면 원인은 "보류"로 한다.',
+    '답변은 다른 머리말·인사·풀이 전문 없이 아래 세 줄 형식만 출력해라. 각 줄은 한 줄로 쓴다.',
+    '처음 틀린 줄: (처음 틀린 지점의 계산·문장을 60자 이내로 인용하거나 요약)',
+    '원인: (개념 부족 | 문제 오독 | 계산 실수 | 시간 부족 | 보류 중 하나)',
+    '이유: (왜 그런지 1문장, 80자 이내)'
+  ].join('\n');
 
   // 브라우저 안에서 바로 도는 안전한 수식 평가기 (eval 없음) — 사칙연산·괄호·거듭제곱·함수·재무 헬퍼
   function calcEval(input) {
@@ -439,6 +464,119 @@
     m = t.match(/^(.{4,200}?)\s*(?:이거|이걸|이것도|이것)?\s*(?:꼭\s*)?(?:기억해|메모해)(?:\s*줘|\s*둬)?[.!]?$/);
     if (m) return m[1].trim();
     return null;
+  }
+
+  /* ───────────────────────── 오답 부검 노트 (v1.4.0) ───────────────────────── */
+  // 원인 라벨 정규화: '개념부족' → '개념 부족', 목록에 없으면 ''
+  function normalizePmCause(s) {
+    const t = String(s || '').replace(/\s+/g, '');
+    if (!t) return '';
+    if (t.indexOf('개념') !== -1) return '개념 부족';
+    if (t.indexOf('오독') !== -1) return '문제 오독';
+    if (t.indexOf('계산') !== -1) return '계산 실수';
+    if (t.indexOf('시간') !== -1) return '시간 부족';
+    if (t.indexOf('보류') !== -1) return '보류';
+    return '';
+  }
+  // AI 답변에서 '처음 틀린 줄 / 원인 / 이유'를 최대한 관대하게 읽어낸다 (마크다운 굵게·목록 기호 허용)
+  function parsePostmortem(text) {
+    const raw = String(text || '');
+    const clean = (s) => String(s || '')
+      .replace(/\*\*|__|`/g, '')
+      .replace(/^[\s>#*•\-]+/, '')
+      .replace(/^[\s"'“”‘’]+|[\s"'“”‘’]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    let wrongLine = '', cause = '', reason = '', foundWrong = false, foundCause = false;
+    const lines = raw.split(/\r?\n/);
+    for (const rawLine of lines) {
+      const L = rawLine.replace(/\*\*|__|`/g, '').trim();
+      if (!L) continue;
+      let m = L.match(/^[\s>•\-*]*(?:처음\s*틀린\s*(?:줄|부분|지점|단계|식)|최초\s*오류(?:\s*지점|\s*줄)?)\s*[:：]\s*(.+)$/);
+      if (m && !foundWrong) { wrongLine = clean(m[1]); foundWrong = true; continue; }
+      m = L.match(/^[\s>•\-*]*원인\s*[:：]?\s*(.+)$/);
+      if (m && !foundCause) {
+        const c = normalizePmCause(m[1]);
+        if (c) { cause = c; foundCause = true; continue; }
+      }
+      m = L.match(/^[\s>•\-*]*(?:이유|근거|설명)\s*[:：]\s*(.+)$/);
+      if (m && !reason) { reason = clean(m[1]); continue; }
+    }
+    const cm = !foundCause ? raw.match(/(개념\s*부족|문제\s*오독|계산\s*실수|시간\s*부족|보류)/) : null;
+    if (cm) { cause = normalizePmCause(cm[1]); foundCause = !!cause; }
+    if (!foundWrong) {
+      const fb = lines.map(clean).filter(l => l && !/^(?:원인|이유|근거|설명)\s*[:：]/.test(l) && !/^```/.test(l) && !/^#+\s/.test(l))[0] || '';
+      wrongLine = fb.slice(0, 120);
+    }
+    if (!cause || PM_CAUSES.indexOf(cause) === -1) cause = '보류';
+    return {
+      wrongLine: (wrongLine || '보류').slice(0, 160),
+      cause: cause,
+      reason: reason.slice(0, 200),
+      parsed: foundWrong || foundCause,
+    };
+  }
+
+  function loadPostmortems() {
+    try {
+      const a = JSON.parse(localStorage.getItem(LS_POSTMORTEMS) || '[]');
+      if (!Array.isArray(a)) return [];
+      return a.filter(r => r && typeof r === 'object' && r.id && typeof r.wrongLine === 'string').map(r => ({
+        id: String(r.id),
+        ts: num(r.ts) || Date.now(),
+        wrongLine: String(r.wrongLine).slice(0, 160),
+        cause: PM_CAUSES.indexOf(r.cause) !== -1 ? r.cause : '보류',
+        reason: typeof r.reason === 'string' ? r.reason.slice(0, 200) : '',
+        status: (r.status === 'passed' || r.status === 'graduated') ? r.status : 'open',
+        hits: num(r.hits), misses: num(r.misses),
+        lastReviewAt: num(r.lastReviewAt),
+        source: r.source === 'manual' ? 'manual' : 'ai',
+        chatId: r.chatId ? String(r.chatId) : '',
+        chatTitle: r.chatTitle ? String(r.chatTitle).slice(0, 60) : '',
+        userMsgId: r.userMsgId ? String(r.userMsgId) : '',
+        asstId: r.asstId ? String(r.asstId) : '',
+      }));
+    } catch (e) { return []; }
+  }
+  let postmortems = loadPostmortems();
+  function savePostmortems() {
+    try { localStorage.setItem(LS_POSTMORTEMS, JSON.stringify(postmortems)); return true; }
+    catch (e) { toast('저장 공간이 가득 차서 오답 노트를 저장하지 못했어', 2400); return false; }
+  }
+  function addPostmortem(rec) {
+    const item = Object.assign({
+      id: uid(), ts: Date.now(), wrongLine: '', cause: '보류', reason: '', status: 'open',
+      hits: 0, misses: 0, lastReviewAt: 0, source: 'manual', chatId: '', chatTitle: '', userMsgId: '', asstId: '',
+    }, rec || {});
+    item.wrongLine = String(item.wrongLine || '').replace(/\s+/g, ' ').trim().slice(0, 160) || '보류';
+    item.cause = PM_CAUSES.indexOf(item.cause) !== -1 ? item.cause : '보류';
+    item.reason = String(item.reason || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    postmortems.push(item);
+    if (postmortems.length > PM_MAX) postmortems = postmortems.slice(postmortems.length - PM_MAX);
+    savePostmortems();
+    renderPmBadge();
+    return item;
+  }
+  // 같은 질문(userMsgId)을 다시 생성하면 새로 쌓지 않고 기존 기록을 갱신한다
+  function recordPostmortemFromAnswer(chat, asst) {
+    try {
+      if (!chat || chat.temp || !asst || !asst.content) return null;
+      const p = parsePostmortem(asst.content);
+      const ex = asst.userMsgId ? postmortems.find(r => r.userMsgId && r.userMsgId === asst.userMsgId) : null;
+      if (ex) {
+        ex.wrongLine = p.wrongLine; ex.cause = p.cause; ex.reason = p.reason; ex.asstId = asst.id;
+        ex.chatTitle = chat.title || ex.chatTitle;
+        savePostmortems(); renderPmBadge();
+        asst.postmortemId = ex.id;
+        return { rec: ex, parsed: p.parsed, updated: true };
+      }
+      const rec = addPostmortem({
+        wrongLine: p.wrongLine, cause: p.cause, reason: p.reason, source: 'ai',
+        chatId: chat.id, chatTitle: chat.title || '', userMsgId: asst.userMsgId || '', asstId: asst.id,
+      });
+      asst.postmortemId = rec.id;
+      return { rec: rec, parsed: p.parsed, updated: false };
+    } catch (e) { return null; }
   }
 
   // 사진은 IndexedDB에만 저장하고 localStorage에는 개수만 남긴다 (용량 초과 방지)
@@ -1066,12 +1204,27 @@
         parts.push('아래는 사용자의 최근 다른 대화 목록이야. 필요할 때만 참고해.\n' + lines.join('\n'));
       }
     }
+    // 오답 부검 요청이면 이번 턴에만 '처음 틀린 줄 + 원인 1개' 판정 지시를 system 맨 뒤에 붙인다
+    const lastUser = chat.messages.slice().reverse().find(m => m.role === 'user');
+    if (lastUser && lastUser.postmortem) parts.push(PM_PROMPT);
     return parts.length ? parts.join('\n\n') : null;
   }
 
   async function fetchWithRetry(url, payload, signal, model, state) {
     const p = Object.assign({}, payload);
-    for (let attempt = 0; attempt < 4; attempt++) {
+    let changes = 0;      // 400/422 폴백(추론 강도·도구·stream_options·stream) 횟수
+    let netRetries = 0;   // 429·5xx 재시도 횟수
+    while (true) {
+      // 연결 타임아웃: 응답 헤더가 connectTimeoutMs 안에 안 오면 멈춘다.
+      // 바깥 signal(중단 버튼)이 울리면 이 요청의 컨트롤러로 전달해 fetch 본문 읽기까지 같이 중단된다.
+      const ac = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; try { ac.abort(); } catch (e) { /* ignore */ } }, connectTimeoutMs);
+      const onOuterAbort = () => { try { ac.abort(); } catch (e) { /* ignore */ } };
+      if (signal) {
+        if (signal.aborted) onOuterAbort();
+        else signal.addEventListener('abort', onOuterAbort, { once: true });
+      }
       let res;
       try {
         res = await fetch(url, {
@@ -1086,12 +1239,16 @@
             return h;
           })(),
           body: JSON.stringify(p),
-          signal: signal,
+          signal: ac.signal,
         });
       } catch (e) {
+        clearTimeout(timer);
+        if (signal && signal.aborted) { const ae = new Error('aborted'); ae.name = 'AbortError'; throw ae; }
+        if (timedOut) throw new ApiError(0, 'TIMEOUT_HEADERS');
         if (e && e.name === 'AbortError') throw e;
         throw new ApiError(0, 'NETWORK', (e && e.message) || '');
       }
+      clearTimeout(timer);
       if (res.ok) return res;
 
       let errText = '';
@@ -1131,20 +1288,30 @@
           changed = true;
         }
       }
-      if (changed) continue;
+      // 폴백 변경은 넉넉히(최대 6회) 허용하고, 네트워크성 재시도 예산과 따로 센다
+      if (changed) {
+        changes++;
+        if (changes > 6) throw new ApiError(res.status, msg, errText);
+        continue;
+      }
 
-      // 서버 일시 오류·한도 초과는 잠깐 기다렸다 한 번 더
-      if ((res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < 2) {
-        await sleep(res.status === 429 ? 2500 : 1200 * (attempt + 1), signal);
+      // 서버 일시 오류·한도 초과는 잠깐 기다렸다 최대 2번 다시
+      if ((res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) && netRetries < 2) {
+        await sleep(res.status === 429 ? 2500 : 1200 * (netRetries + 1), signal);
+        netRetries++;
         continue;
       }
       throw new ApiError(res.status, msg, errText);
     }
-    throw new ApiError(400, '요청을 처리하지 못했어');
   }
 
   function describeError(err) {
     if (err && err.name === 'ApiError') {
+      if (err.status === 0 && err.message === 'TIMEOUT_HEADERS') return '서버가 ' + Math.round(connectTimeoutMs / 1000) + '초 안에 응답을 시작하지 않아서 멈췄어. 인터넷 연결을 확인하고 다시 시도해줘.';
+      if (err.status === 0 && err.message === 'TIMEOUT_STREAM') return '답변이 ' + Math.round(streamIdleTimeoutMs / 1000) + '초 넘게 멈춰 있어서 끊었어. 여기까지 받은 내용은 저장돼 있어 — 다시 시도해줘.';
+      if (err.status === 0 && /^STREAM_ERROR:/.test(String(err.message || ''))) return '답변을 받는 중에 연결이 끊겼어' + (String(err.message).replace(/^STREAM_ERROR:\s*/, '').slice(0, 140) ? ' (' + String(err.message).replace(/^STREAM_ERROR:\s*/, '').slice(0, 140) + ')' : '') + '. 다시 시도해줘.';
+      if (err.status === 0 && err.message === '빈 응답을 받았어') return '답이 비어 있어. 모델이 빈 응답을 보냈어 — 다시 시도해줘.';
+      if (err.status === 0 && err.message === 'BAD_JSON') return '응답을 해석하지 못했어. 잠시 뒤 다시 시도해줘.';
       if (err.status === 401 || err.status === 403) return 'API 키가 거부됐어 (HTTP ' + err.status + '). 설정에서 키를 다시 확인해줘.' + (err.message ? ' · ' + String(err.message).slice(0, 160) : '');
       if (err.status === 402) return '한도·가격 제한에 걸렸어 (HTTP 402): ' + String(err.message || '').slice(0, 200);
       if (err.status === 404) return 'API 주소가 맞는지 확인해줘 (HTTP 404). 설정의 Base URL을 봐줘.';
@@ -1158,6 +1325,20 @@
     if (/network|failed to fetch|load failed/i.test(String(m))) return '네트워크 연결이 끊겼어. 인터넷 연결을 확인해줘.';
     return '오류: ' + m;
   }
+  // 실패 토스트에 들어가는 짧은 원인 꼬리표
+  function shortErrorTag(err) {
+    if (err && err.name === 'ApiError') {
+      const m = String(err.message || '');
+      if (m === 'NETWORK') return '네트워크 오류';
+      if (m === 'TIMEOUT_HEADERS') return '응답 시간 초과';
+      if (m === 'TIMEOUT_STREAM') return '응답 멈춤';
+      if (m === 'BAD_JSON') return '응답 해석 실패';
+      if (/^STREAM_ERROR/.test(m)) return '연결 끊김';
+      if (err.status) return 'HTTP ' + err.status;
+      return m.slice(0, 30) || '오류';
+    }
+    return (err && err.name === 'AbortError') ? '중단' : '오류';
+  }
 
   async function readStream(res, asst, onDelta, toolAcc) {
     const reader = res.body.getReader();
@@ -1166,9 +1347,12 @@
     let lastRender = 0;
 
     const handleLine = (line) => {
-      line = line.trim();
-      if (!line || line.indexOf('data:') !== 0) return;
-      const data = line.slice(5).trim();
+      line = String(line || '').trim();
+      if (!line) return;
+      let data;
+      if (line.indexOf('data:') === 0) data = line.slice(5).trim();
+      else if (line[0] === '{' && line[line.length - 1] === '}') data = line; // 게이트웨이가 SSE 대신 JSON 줄을 흘릴 때
+      else return;
       if (!data || data === '[DONE]') return;
       let j;
       try { j = JSON.parse(data); } catch (e) { return; }
@@ -1203,10 +1387,24 @@
       if (choice.finish_reason) asst.finish = choice.finish_reason;
     };
 
+    // 스트림 무응답 타임아웃: 마지막 조각 이후 streamIdleTimeoutMs 동안 아무것도 안 오면 끊는다 (부분 내용은 유지)
+    let idleTimer = null;
+    let timedOut = false;
+    const clearIdle = () => { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } };
+    const armIdle = () => {
+      clearIdle();
+      idleTimer = setTimeout(() => {
+        timedOut = true;
+        try { const cp = reader.cancel(); if (cp && cp.catch) cp.catch(() => {}); } catch (x) { /* ignore */ }
+      }, streamIdleTimeoutMs);
+    };
+
     try {
+      armIdle();
       while (true) {
         const r = await reader.read();
         if (r.done) break;
+        armIdle();
         buf += dec.decode(r.value, { stream: true });
         let idx;
         while ((idx = buf.indexOf('\n')) >= 0) {
@@ -1215,17 +1413,23 @@
           handleLine(line);
         }
         const now = performance.now();
-        if (now - lastRender > 80) {
+        // 긴 답변은 마크다운·KaTeX를 매번 다시 그리느라 느려지지 않게 갱신 간격을 늘린다
+        const len = asst.content.length;
+        const gap = len > 8000 ? 220 : (len > 2500 ? 140 : 80);
+        if (now - lastRender > gap) {
           lastRender = now;
           if (onDelta) onDelta(asst);
         }
       }
+      if (timedOut) throw new ApiError(0, 'TIMEOUT_STREAM');
       buf += dec.decode();
       if (buf.trim()) handleLine(buf);
     } catch (e) {
+      clearIdle();
       try { const cp = reader.cancel(); if (cp && cp.catch) cp.catch(() => {}); } catch (x) { /* ignore */ }
+      if (timedOut) throw new ApiError(0, 'TIMEOUT_STREAM');
       throw e;
-    }
+    } finally { clearIdle(); }
   }
 
   let streaming = null;   // {chatId, msgId, ctrl}
@@ -1322,7 +1526,8 @@
         asst._roundUsage = null;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (ct.indexOf('json') !== -1) {
-          const data = await res.json();
+          let data;
+          try { data = await res.json(); } catch (pe) { throw new ApiError(0, 'BAD_JSON'); }
           if (data && data.error) throw new ApiError(0, String((data.error && data.error.message) || JSON.stringify(data.error)));
           const choice = data && data.choices && data.choices[0];
           const msg = (choice && (choice.message || choice.delta)) || {};
@@ -1341,6 +1546,7 @@
           if (data && data.apimaster_billing) asst.billing = mergeBilling(asst.billing, data.apimaster_billing);
           if (asst.content || asst.reasoning) commitInFlightSend();
         } else {
+          if (!res.body || typeof res.body.getReader !== 'function') throw new ApiError(0, '빈 응답을 받았어');
           await readStream(res, asst, () => {
             if (asst.content || asst.reasoning) commitInFlightSend();
             updateStreamingMessage(chat, asst, false);
@@ -1384,16 +1590,24 @@
       if (flags.effortDropped) asst.note = '이 모델은 추론 강도 설정을 거부해서 빼고 답했어';
       else if (flags.effortFallback) asst.note = '이 모델이 고른 추론 강도를 거부해서 low로 낮춰서 답했어';
       if (flags.toolsDropped) asst.note = (asst.note ? asst.note + ' · ' : '') + '이 모델은 계산 도구(calc)를 거부해서 빼고 답했어';
+      // 오답 부검 요청이면 답변에서 '처음 틀린 줄 + 원인 1개'를 읽어 노트에 저장한다 (임시 채팅은 표시만 하고 저장 안 함)
+      if (asst.postmortem && asst.content) {
+        if (chat.temp) {
+          asst.note = (asst.note ? asst.note + ' · ' : '') + '임시 채팅이라 오답 노트에는 저장하지 않았어';
+        } else {
+          const pm = recordPostmortemFromAnswer(chat, asst);
+          if (pm) {
+            asst.postmortemId = pm.rec.id;
+            if (!pm.parsed) toast('형식을 못 읽어 보류로 저장했어 · 노트에서 고칠 수 있어', 2400);
+          }
+        }
+      }
     } catch (err) {
       const isAbort = !!(err && err.name === 'AbortError');
       const rb = rollbackInFlightSend(chat, asst, err, isAbort);
       if (rb === true) {
         if (isAbort) toast('중단했어 · 질문과 사진은 입력창에 그대로 있어', 2400);
-        else {
-          let why = '전송 오류';
-          if (err && err.name === 'ApiError') why = err.status ? ('HTTP ' + err.status) : (err.message === 'NETWORK' ? '네트워크 오류' : String(err.message || '오류').slice(0, 40));
-          toast('전송 실패(' + why + ') · 질문과 사진은 입력창에 그대로 있어', 2800);
-        }
+        else toast('전송 실패(' + shortErrorTag(err) + ') · 질문과 사진은 입력창에 그대로 있어', 2800);
       } else if (rb === 'kept') {
         toast(isAbort ? '중단했어 · 보낸 질문은 대화에 남겨뒀어' : '전송 실패 · 보낸 질문은 대화에 남겨뒀어. 다시 시도할 수 있어', 2600);
       } else if (isAbort) {
@@ -1440,11 +1654,21 @@
       return;
     }
     const prevChat = getCurrentChat();
+    const wasPmMode = pmMode;
+    let editWasPm = false;
+    let editOldId = null;
     let chat;
     if (editingMsgId && prevChat && prevChat.messages.some(m => m.id === editingMsgId)) {
       // 수정 후 다시 보내기: 수정한 메시지와 그 뒤 대화를 걷어내고 새로 시작한다
       const ei = prevChat.messages.findIndex(m => m.id === editingMsgId);
-      prevChat.messages.splice(ei);
+      editOldId = editingMsgId;
+      editWasPm = !!prevChat.messages[ei].postmortem;
+      const removed = prevChat.messages.splice(ei);
+      // 걷어낸 메시지의 사진이 IndexedDB에 고아로 남지 않게 정리
+      for (const rm of removed) {
+        imgSaved.delete(rm.id);
+        if ((rm.images && rm.images.length) || rm.imgCount > 0) idbDel(SENT_IMG_STORE, rm.id);
+      }
       chat = prevChat;
       editingMsgId = null;
       renderEditBar();
@@ -1453,9 +1677,16 @@
       renderEditBar();
       chat = ensureChat();
     }
+    const pmForMsg = !!(wasPmMode || editWasPm);
     const userMsg = { id: uid(), role: 'user', content: text, ts: Date.now() };
     if (images.length) { userMsg.images = images.slice(); userMsg.imgCount = images.length; }
     if (files.length) userMsg.files = files.slice();
+    if (pmForMsg) userMsg.postmortem = true;
+    if (pmForMsg && editOldId) {
+      // 수정한 오답 부검 질문에 연결된 기존 기록이 있으면 새 메시지 id로 옮겨 중복 대신 갱신되게
+      const prevRec = postmortems.find(r => r.userMsgId && r.userMsgId === editOldId);
+      if (prevRec) { prevRec.userMsgId = userMsg.id; savePostmortems(); }
+    }
     // 무료 로컬 규칙: '기억해 줘: …' / '메모리: …' 명령이면 메모리에 자동 저장 (API 호출 없음) · 임시 채팅에서는 안 함
     if (settings.autoMemory && !tempMode && !chat.temp && text) {
       const cmd = extractMemoryCommand(text);
@@ -1465,7 +1696,7 @@
       }
     }
     chat.messages.push(userMsg);
-    if (!chat.title) chat.title = makeTitle(text, images.length || files.length);
+    if (!chat.title) chat.title = pmForMsg ? ('오답 부검 · ' + makeTitle(text, images.length || files.length)) : makeTitle(text, images.length || files.length);
     chat.updatedAt = Date.now();
 
     inputEl.value = '';
@@ -1473,6 +1704,7 @@
     pendingImages = [];
     pendingFiles = [];
     renderAttachments();
+    if (pmMode) { pmMode = false; renderPmBar(); }
     // 보낸 사진·파일은 IDB 대기 목록에서도 비운다 (안 비우면 앱을 다시 열 때 이미 보낸 첨부가 입력창에 되살아난다)
     persistPendingNow();
     updateSendBtn();
@@ -1481,7 +1713,7 @@
     const pj = chat.projectId ? getProject(chat.projectId) : null;
     const mdl = (pj && pj.defaultModel) || settings.model;
     const eff = (pj && pj.defaultEffort) || settings.effort;
-    const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: mdl, effort: eff, ts: Date.now(), usage: null, error: null, billing: null };
+    const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: mdl, effort: eff, ts: Date.now(), usage: null, error: null, billing: null, userMsgId: userMsg.id, postmortem: pmForMsg };
     inFlight = { userMsgId: userMsg.id, asstId: asst.id, chatId: chat.id, text: text, items: items, files: files, committed: false, newChat: !prevChat };
     try { localStorage.setItem(LS_INFLIGHT, JSON.stringify({ userMsgId: userMsg.id, asstId: asst.id, chatId: chat.id, ts: Date.now() })); } catch (e) { /* ignore */ }
     saveDraft(text);
@@ -1496,8 +1728,16 @@
     }
   }
 
+  // 사진은 localStorage가 아니라 IDB(sentImages)에만 있어서, 다시 보내기·재생성·분기 전에 필요하면 불러온다
+  async function hydrateMsgImages(m) {
+    if (m && m.imgCount && !(m.images && m.images.length)) {
+      const arr = await idbGet(SENT_IMG_STORE, m.id);
+      if (Array.isArray(arr) && arr.length) { m.images = arr; imgSaved.add(m.id); }
+    }
+  }
+
   // 다시 생성: 같은 질문으로 새 답변. effortOverride 가 있으면 그 추론 강도로 보낸다 (롱프레스 시트)
-  function regenerateAssistant(msgId, effortOverride) {
+  async function regenerateAssistant(msgId, effortOverride) {
     if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); return; }
     const chat = getCurrentChat();
     if (!chat) return;
@@ -1510,18 +1750,19 @@
     if (idx < chat.messages.length - 1) {
       if (!confirm('이 답변을 다시 생성하면 그 뒤 대화는 지워져. 계속할까?')) return;
     }
+    await hydrateMsgImages(prevUser);
     if (speakingId === msgId) { try { speechSynthesis.cancel(); } catch (e) { /* ignore */ } setSpeaking(null); }
     chat.messages.splice(idx);
     const pj = chat.projectId ? getProject(chat.projectId) : null;
     const mdl = (pj && pj.defaultModel) || settings.model;
     const eff = effortOverride || (pj && pj.defaultEffort) || settings.effort;
-    const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: mdl, effort: eff, ts: Date.now(), usage: null, error: null, billing: null };
+    const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: mdl, effort: eff, ts: Date.now(), usage: null, error: null, billing: null, userMsgId: prevUser.id, postmortem: !!prevUser.postmortem };
     chat.updatedAt = Date.now();
     startAssistant(chat, asst);
   }
 
   // 답변 지점까지의 대화를 새 대화로 복제해서 이어가기
-  function branchFromMessage(msgId) {
+  async function branchFromMessage(msgId) {
     if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); return; }
     const src = getCurrentChat();
     if (!src) return;
@@ -1529,6 +1770,7 @@
     if (idx < 0 || !src.messages[idx] || src.messages[idx].role !== 'assistant') return;
     if (src.temp) { toast('임시 채팅은 분기할 수 없어', 1600); return; }
     const slice = src.messages.slice(0, idx + 1);
+    for (const m of slice) await hydrateMsgImages(m);
     const cloned = slice.map(m => {
       const o = Object.assign({}, m);
       o.id = uid();
@@ -1551,7 +1793,7 @@
     toast('이 답변까지 새 대화로 복제했어', 1700);
   }
 
-  function retryAssistant(msgId) {
+  async function retryAssistant(msgId) {
     if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); return; }
     const chat = getCurrentChat();
     if (!chat) return;
@@ -1561,8 +1803,9 @@
     if (!failed || failed.role !== 'assistant') return;
     const prevUser = chat.messages[idx - 1];
     if (!prevUser || prevUser.role !== 'user') { toast('다시 보낼 질문을 찾지 못했어'); return; }
+    await hydrateMsgImages(prevUser);
     chat.messages.splice(idx, 1);
-    const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: failed.model || settings.model, effort: failed.effort || settings.effort, ts: Date.now(), usage: null, error: null, billing: null };
+    const asst = { id: uid(), role: 'assistant', content: '', reasoning: '', model: failed.model || settings.model, effort: failed.effort || settings.effort, ts: Date.now(), usage: null, error: null, billing: null, userMsgId: prevUser.id, postmortem: !!prevUser.postmortem };
     chat.updatedAt = Date.now();
     startAssistant(chat, asst);
   }
@@ -1685,6 +1928,7 @@
       `<details class="msg-file"><summary>${esc(f.name || 'file')}${f.truncated ? ' (앞부분)' : ''}</summary><pre>${esc(f.text || '')}</pre></details>`
     ).join('');
     return `<div class="msg user" data-id="${esc(m.id)}"><div class="bubble">` +
+      (m.postmortem ? '<div class="pm-tag">오답 부검</div>' : '') +
       (imgs ? `<div class="bubble-images">${imgs}</div>` : '') +
       (files ? `<div class="bubble-files">${files}</div>` : '') +
       `<div class="bubble-text">${esc(m.content || '')}</div></div></div>`;
@@ -1734,6 +1978,7 @@
       body += `<details class="think tool"><summary>계산 검산 ${m.toolCalls.length}회</summary><pre>${esc(m.toolCalls.map(t => t.expr + ' = ' + t.result).join('\n'))}</pre></details>`;
     }
     if (m.note) body += `<div class="msg-note">${esc(m.note)}</div>`;
+    if (m.postmortemId) body += `<div class="msg-note pm-saved">오답 노트에 저장됨 · <button class="link-btn pm-open-btn" type="button" data-openpm="1">오답 노트 보기</button></div>`;
     if (m.aborted) body += `<div class="msg-note">중단됨${m.content ? ' · 여기까지 받은 내용은 저장돼 있어' : ''}</div>`;
     if (m.error) {
       body += `<div class="msg-error">${esc(m.error)}${m.canRetry ? '<br><button class="retry-btn" type="button" data-retry="' + esc(m.id) + '">다시 시도</button>' : ''}</div>`;
@@ -1786,8 +2031,10 @@
     renderTopbar();
     renderProjectBar();
     renderEditBar();
+    renderPmBar();
     updateSendBtn();
     renderChatList();
+    renderPmBadge();
   }
 
   function renderTopbar() {
@@ -1992,6 +2239,120 @@
     if (promptInfoEl) promptInfoEl.textContent = 'CPA 2차 시험 전문 AI 강사 통합 프롬프트 · 22개 항목 · ' + INSTRUCTOR_PROMPT.length.toLocaleString('en-US') + '자 · 앱에 내장된 원문 그대로(수정 불가) · 지금 모드: ' + promptModeLabel(settings.promptMode);
   }
 
+  /* ── 오답 부검 노트 UI (v1.4.0) ── */
+  let pmMode = false;        // 다음 전송을 오답 부검으로 보낼지
+  let pmFilter = '전체';
+  let pmEditId = null;       // 수정 중인 기록 id
+  let pmEditCause = '';      // 수정 중인 기록의 원인
+  let pmEditLine = '';       // 수정 중 입력값 (원인 칩을 눌러 다시 그릴 때도 안 날아가게)
+  let pmEditReason = '';
+  let pmManualCause = '보류';
+  let pmManualOpen = false;
+
+  function renderPmBar() {
+    const bar = el('pmBar');
+    if (bar) bar.hidden = !pmMode;
+    const composer = el('composer');
+    if (composer) composer.classList.toggle('pm-on', !!pmMode);
+  }
+  function renderPmBadge() {
+    const b = el('pmBadge');
+    if (b) b.textContent = String(postmortems.length);
+  }
+  function activatePmMode() {
+    pmMode = true;
+    renderPmBar();
+    updateSendBtn();
+    toast('오답 부검 모드 · 틀린 풀이 사진을 넣고 보내면 처음 틀린 줄 + 원인 1개만 판정해', 2200);
+  }
+  function exitPmMode() { pmMode = false; renderPmBar(); updateSendBtn(); }
+
+  function pmDate(ts) {
+    try { const d = new Date(ts); return (d.getMonth() + 1) + '/' + d.getDate(); } catch (e) { return ''; }
+  }
+  function pmStatusLabel(r) {
+    if (r.status === 'graduated') return '졸업';
+    if (r.status === 'passed') return '1차 맞힘 · 한 번 더 맞히면 졸업';
+    return num(r.misses) ? '또 틀림 ' + num(r.misses) + '회' : '복습 전';
+  }
+  function renderPmSummary() {
+    const s = el('pmSummary'); if (!s) return;
+    const open = postmortems.filter(r => r.status === 'open').length;
+    const passed = postmortems.filter(r => r.status === 'passed').length;
+    const grad = postmortems.filter(r => r.status === 'graduated').length;
+    s.textContent = '기록 ' + postmortems.length + ' · 복습 전 ' + open + ' · 1차 맞힘 ' + passed + ' · 졸업 ' + grad;
+  }
+  function renderPmFilter() {
+    const box = el('pmFilter'); if (!box) return;
+    const counts = { '전체': postmortems.length };
+    PM_CAUSES.forEach(c => { counts[c] = postmortems.filter(r => r.cause === c).length; });
+    box.innerHTML = ['전체'].concat(PM_CAUSES).map(c =>
+      `<button type="button" class="chip${pmFilter === c ? ' active' : ''}" data-pmfilter="${esc(c)}">${esc(c)} ${counts[c] || 0}</button>`).join('');
+  }
+  function renderPmManualCauses() {
+    const box = el('pmManualCauses'); if (!box) return;
+    box.innerHTML = PM_CAUSES.map(c => `<button type="button" class="chip${pmManualCause === c ? ' active' : ''}" data-pmcause="${esc(c)}">${esc(c)}</button>`).join('');
+  }
+  function renderPmList() {
+    const box = el('pmList'); if (!box) return;
+    const all = postmortems.slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    const list = pmFilter === '전체' ? all : all.filter(r => r.cause === pmFilter);
+    if (!list.length) {
+      box.innerHTML = '<div class="chat-list-empty">' + (postmortems.length ? '이 원인의 기록이 없어' : '아직 기록이 없어 · 위에서 풀이 사진을 넣어 보내거나 직접 기록해') + '</div>';
+      return;
+    }
+    box.innerHTML = list.map(r => {
+      if (pmEditId === r.id) {
+        return `<div class="pm-item editing" data-pmid="${esc(r.id)}">` +
+          `<div class="field"><label>처음 틀린 줄</label><input type="text" class="pm-edit-line" maxlength="160" value="${esc(pmEditLine)}"></div>` +
+          `<div class="field"><label>이유 (선택)</label><input type="text" class="pm-edit-reason" maxlength="200" value="${esc(pmEditReason)}"></div>` +
+          `<div class="field"><label>원인 1개</label><div class="chip-wrap pm-edit-causes">${PM_CAUSES.map(c => `<button type="button" class="chip${pmEditCause === c ? ' active' : ''}" data-pmeditcause="${esc(c)}">${esc(c)}</button>`).join('')}</div></div>` +
+          `<div class="pm-btns"><button type="button" class="btn small" data-pmsave="${esc(r.id)}">저장</button><button type="button" class="btn small" data-pmeditcancel="${esc(r.id)}">취소</button></div></div>`;
+      }
+      const cc = PM_CAUSE_CLASS[r.cause] || 'hold';
+      const done = r.status === 'graduated';
+      return `<div class="pm-item${done ? ' graduated' : ''}" data-pmid="${esc(r.id)}">` +
+        `<div class="pm-item-top"><span class="pm-cause c-${cc}">${esc(r.cause)}</span><span class="pm-date">${esc(pmDate(r.ts))}</span><span class="pm-status">${esc(pmStatusLabel(r))}</span></div>` +
+        `<div class="pm-line">${esc(r.wrongLine)}</div>` +
+        (r.reason ? `<div class="pm-reason">${esc(r.reason)}</div>` : '') +
+        `<div class="pm-btns">` +
+        (done ? '' : `<button type="button" class="btn small pm-hit" data-pmhit="${esc(r.id)}">맞힘 ✓</button><button type="button" class="btn small pm-miss" data-pmmiss="${esc(r.id)}">또 틀림 ✗</button>`) +
+        `<button type="button" class="btn small" data-pmedit="${esc(r.id)}">수정</button>` +
+        `<button type="button" class="btn small" data-pmdel="${esc(r.id)}">삭제</button>` +
+        `</div></div>`;
+    }).join('');
+  }
+  function renderPmSheet() {
+    renderPmSummary(); renderPmFilter(); renderPmManualCauses(); renderPmList();
+    const man = el('pmManual'); if (man) man.hidden = !pmManualOpen;
+    const line = el('pmManualLine'); if (line && !pmManualOpen) line.value = '';
+    const rsn = el('pmManualReason'); if (rsn && !pmManualOpen) rsn.value = '';
+  }
+  function openPmSheet() {
+    pmEditId = null; pmManualOpen = false; pmFilter = '전체';
+    renderPmSheet();
+    openSheet('postmortem');
+  }
+  function pmReview(id, hit) {
+    const r = postmortems.find(x => x.id === id); if (!r) return;
+    r.lastReviewAt = Date.now();
+    if (hit) {
+      r.hits = num(r.hits) + 1;
+      r.status = r.status === 'passed' ? 'graduated' : 'passed';
+      toast(r.status === 'graduated' ? '졸업! 이제 이 유형은 안 틀려' : '1차 맞힘 · 한 번 더 맞히면 졸업', 1500);
+    } else {
+      r.misses = num(r.misses) + 1; r.hits = 0; r.status = 'open';
+      toast('또 틀림 기록 · 다음에 다시 봐', 1500);
+    }
+    savePostmortems(); renderPmSheet(); renderPmBadge();
+  }
+  function pmDelete(id) {
+    const r = postmortems.find(x => x.id === id); if (!r) return;
+    if (!confirm('이 오답 기록을 삭제할까? 되돌릴 수 없어.')) return;
+    postmortems = postmortems.filter(x => x.id !== id);
+    savePostmortems(); renderPmSheet(); renderPmBadge(); toast('삭제했어', 1200);
+  }
+
   // 설정 시트의 API 키 안내: UnoRouter로 바꾼 뒤 키가 비어 있으면 안내 + 이전 APIMaster 키 복원 버튼
   function renderKeyHint() {
     const hint = el('keyHint');
@@ -2057,6 +2418,7 @@
     else if (name === 'regen') regenSheet.hidden = true;
     else if (name === 'memory') memorySheet.hidden = true;
     else if (name === 'prompt') promptSheet.hidden = true;
+    else if (name === 'postmortem') { const s = el('postmortemSheet'); if (s) s.hidden = true; }
     else if (name === 'settings') { settingsSheet.hidden = true; memorySheet.hidden = true; promptSheet.hidden = true; persistPendingNow(); }
   }
   function openSheet(name) {
@@ -2080,6 +2442,7 @@
     else if (name === 'regen') regenSheet.hidden = false;
     else if (name === 'memory') { renderMemoryUI(); renderMemList(); memorySheet.hidden = false; return; } // 설정 시트 위에 겹쳐 열고 히스토리 상태는 설정 그대로 둔다
     else if (name === 'prompt') { renderPromptSheet(); promptSheet.hidden = false; return; } // 설정 시트 위에 겹쳐 연다
+    else if (name === 'postmortem') { renderPmSheet(); const s = el('postmortemSheet'); if (s) s.hidden = false; }
     overlayShown(name);
   }
   function closeSheet(name) {
@@ -2114,6 +2477,7 @@
   }
   function setTempMode(on) {
     if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); renderTempUI(); return; }
+    if (pmMode) exitPmMode();
     if (on) {
       if (tempMode) { closeDrawer(); return; }
       tempMode = true;
@@ -2262,6 +2626,7 @@
   let cropRect = { x: 0.04, y: 0.04, w: 0.92, h: 0.92 };
   let cropRotCanvas = null;
   let cropDrag = null;
+  let cropHistoryPushed = false;
   function openCrop(index) {
     const p = pendingImages[index];
     if (!p) return;
@@ -2269,11 +2634,26 @@
     cropRot = 0;
     cropRect = { x: 0.04, y: 0.04, w: 0.92, h: 0.92 };
     const img = new Image();
-    img.onload = () => { cropImg = img; cropModal.hidden = false; drawCrop(); };
+    img.onload = () => {
+      cropImg = img; cropModal.hidden = false;
+      // 안드로이드 뒤로가기로 모달만 닫히도록 히스토리 상태를 하나 쌓는다
+      try { history.pushState({ cpaCrop: 1 }, ''); cropHistoryPushed = true; } catch (e) { cropHistoryPushed = false; }
+      drawCrop();
+    };
     img.onerror = () => toast('사진을 열지 못했어', 1800);
     img.src = p.url;
   }
-  function closeCrop() { cropModal.hidden = true; cropIdx = -1; cropImg = null; cropRotCanvas = null; cropDrag = null; }
+  function closeCrop(fromPop) {
+    const wasOpen = !cropModal.hidden;
+    cropModal.hidden = true; cropIdx = -1; cropImg = null; cropRotCanvas = null; cropDrag = null;
+    if (!wasOpen) { cropHistoryPushed = false; return; }
+    if (cropHistoryPushed && !fromPop && history.state && history.state.cpaCrop) {
+      cropHistoryPushed = false;
+      try { history.back(); } catch (e) { /* ignore */ }
+    } else {
+      cropHistoryPushed = false;
+    }
+  }
   function drawCrop() {
     if (!cropImg) return;
     const w0 = cropImg.naturalWidth, h0 = cropImg.naturalHeight;
@@ -2352,7 +2732,7 @@
     cropBox.addEventListener('pointercancel', end);
     cropRotateBtn.addEventListener('click', () => { if (!cropImg) return; cropRot = (cropRot + 1) % 4; cropRect = { x: 0.04, y: 0.04, w: 0.92, h: 0.92 }; drawCrop(); });
     cropResetBtn.addEventListener('click', () => { if (!cropImg) return; cropRot = 0; cropRect = { x: 0.04, y: 0.04, w: 0.92, h: 0.92 }; drawCrop(); });
-    cropCancelBtn.addEventListener('click', closeCrop);
+    cropCancelBtn.addEventListener('click', () => closeCrop(false));
     cropApplyBtn.addEventListener('click', applyCrop);
   }
 
@@ -2549,6 +2929,10 @@
         id: c.id, title: c.title, projectId: c.projectId || null, pinned: !!c.pinned, createdAt: c.createdAt, updatedAt: c.updatedAt,
         messages: c.messages.map(m => { const o = Object.assign({}, m); if (o.images && o.images.length) { o.imgCount = o.images.length; delete o.images; } return o; }),
       })),
+      postmortems: postmortems.map(r => ({
+        id: r.id, ts: r.ts, wrongLine: r.wrongLine, cause: r.cause, reason: r.reason, status: r.status,
+        hits: r.hits, misses: r.misses, lastReviewAt: r.lastReviewAt, source: r.source, chatId: r.chatId || null,
+      })),
     };
     downloadFile('cpa-study-' + exportStamp() + '.json', JSON.stringify(data, null, 2), 'application/json');
     toast('JSON으로 내보냈어 (사진 파일은 개수만)', 1800);
@@ -2568,6 +2952,13 @@
       }
       lines.push('---', '');
     }
+    if (postmortems.length) {
+      lines.push('# 오답 부검 노트', '');
+      for (const r of postmortems.slice().sort((a, b) => (b.ts || 0) - (a.ts || 0))) {
+        lines.push('- [' + r.cause + '] ' + r.wrongLine + (r.reason ? ' — ' + r.reason : '') + ' (' + pmStatusLabel(r) + ')');
+      }
+      lines.push('');
+    }
     downloadFile('cpa-study-' + exportStamp() + '.md', lines.join('\n'), 'text/markdown;charset=utf-8');
     toast('Markdown으로 내보냈어', 1600);
   }
@@ -2578,6 +2969,7 @@
     if (!target) return;
     if (tempMode && !target.temp) discardTempChats();
     stopDictation(true);
+    if (pmMode) exitPmMode();
     if (editingMsgId) cancelEdit();
     if (!target.temp) setPendingProject(null);
     currentId = id;
@@ -2591,6 +2983,7 @@
   function newChat(projectId) {
     if (streaming) { toast('답변 받는 중이야. 먼저 멈춰줘'); return; }
     stopDictation(true);
+    if (pmMode) exitPmMode();
     if (editingMsgId) cancelEdit();
     setPendingProject(tempMode ? null : (projectId || null));
     currentId = null;
@@ -2659,6 +3052,8 @@
     drawerNew.addEventListener('click', () => newChat(null));
     drawerSettings.addEventListener('click', () => { drawerEl.hidden = true; openSheet('settings'); });
     window.addEventListener('popstate', () => {
+      // 사진 자르기 모달이 열려 있으면 뒤로가기로 모달만 닫는다 (앱을 빠져나가지 않게)
+      if (!cropModal.hidden) { closeCrop(true); return; }
       if (!activeOverlay) return;
       const name = activeOverlay;
       activeOverlay = null;
@@ -2782,6 +3177,68 @@
     });
     el('btnExportJson').addEventListener('click', exportJson);
     el('btnExportMd').addEventListener('click', exportMarkdown);
+
+    /* ── 오답 부검 노트 (v1.4.0) ── */
+    if (el('drawerPostmortem')) el('drawerPostmortem').addEventListener('click', () => { drawerEl.hidden = true; openPmSheet(); });
+    if (el('attachPostmortem')) el('attachPostmortem').addEventListener('click', () => { attachSheet.hidden = true; openPmSheet(); }); // 히스토리 상태는 openSheet가 교체한다 (closeSheet처럼 back()을 섞으면 새 시트가 바로 닫힘)
+    if (el('pmCancel')) el('pmCancel').addEventListener('click', exitPmMode);
+    const pmSheetEl = el('postmortemSheet');
+    if (pmSheetEl) {
+      pmSheetEl.querySelectorAll('[data-close="postmortem"]').forEach(n => n.addEventListener('click', () => closeSheet('postmortem')));
+      if (el('pmClose')) el('pmClose').addEventListener('click', () => closeSheet('postmortem'));
+      if (el('pmPickPhoto')) el('pmPickPhoto').addEventListener('click', () => { closeSheet('postmortem'); activatePmMode(); try { fileInput.click(); } catch (e) { /* ignore */ } });
+      if (el('pmPickCamera')) el('pmPickCamera').addEventListener('click', () => { closeSheet('postmortem'); activatePmMode(); try { cameraInput.click(); } catch (e) { toast('카메라를 열지 못했어', 1800); } });
+      if (el('pmManualToggle')) el('pmManualToggle').addEventListener('click', () => { pmManualOpen = !pmManualOpen; renderPmSheet(); if (pmManualOpen) { const i = el('pmManualLine'); if (i) i.focus(); } });
+      if (el('pmManualCancel')) el('pmManualCancel').addEventListener('click', () => { pmManualOpen = false; renderPmSheet(); });
+      if (el('pmManualSave')) el('pmManualSave').addEventListener('click', () => {
+        const line = el('pmManualLine'); const rsn = el('pmManualReason');
+        const v = line ? line.value.replace(/\s+/g, ' ').trim() : '';
+        if (!v) { toast('처음 틀린 줄을 입력해줘', 1500); if (line) line.focus(); return; }
+        addPostmortem({ wrongLine: v, cause: pmManualCause, reason: rsn ? rsn.value : '', source: 'manual' });
+        pmManualOpen = false; renderPmSheet(); toast('오답 노트에 저장했어', 1500);
+      });
+      pmSheetEl.addEventListener('click', (e) => {
+        const fl = e.target.closest('[data-pmfilter]');
+        if (fl) { pmFilter = fl.dataset.pmfilter; renderPmSheet(); return; }
+        const hit = e.target.closest('[data-pmhit]'); if (hit) { pmReview(hit.dataset.pmhit, true); return; }
+        const miss = e.target.closest('[data-pmmiss]'); if (miss) { pmReview(miss.dataset.pmmiss, false); return; }
+        const ed = e.target.closest('[data-pmedit]');
+        if (ed) {
+          const r = postmortems.find(x => x.id === ed.dataset.pmedit);
+          if (r) { pmEditId = r.id; pmEditCause = r.cause; pmEditLine = r.wrongLine; pmEditReason = r.reason; renderPmList(); }
+          return;
+        }
+        const ec = e.target.closest('[data-pmeditcause]');
+        if (ec) {
+          // 원인 칩을 누르면 목록을 다시 그리므로, 입력 중이던 줄·이유를 먼저 초안에 담아 둔다
+          const item = ec.closest('.pm-item');
+          if (item) {
+            const li = item.querySelector('.pm-edit-line'); const rs = item.querySelector('.pm-edit-reason');
+            if (li) pmEditLine = li.value;
+            if (rs) pmEditReason = rs.value;
+          }
+          pmEditCause = ec.dataset.pmeditcause; renderPmList(); return;
+        }
+        const sv = e.target.closest('[data-pmsave]');
+        if (sv) {
+          const item = sv.closest('.pm-item'); const r = postmortems.find(x => x.id === sv.dataset.pmsave);
+          if (r) {
+            const line = item && item.querySelector('.pm-edit-line'); const rsn = item && item.querySelector('.pm-edit-reason');
+            const rawLine = line ? line.value : pmEditLine;
+            const rawReason = rsn ? rsn.value : pmEditReason;
+            const v = String(rawLine || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+            if (v) r.wrongLine = v;
+            r.reason = String(rawReason || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+            r.cause = PM_CAUSES.indexOf(pmEditCause) !== -1 ? pmEditCause : r.cause;
+            savePostmortems();
+          }
+          pmEditId = null; renderPmSheet(); toast('오답 기록을 수정했어', 1300); return;
+        }
+        const cn = e.target.closest('[data-pmeditcancel]'); if (cn) { pmEditId = null; renderPmList(); return; }
+        const dl = e.target.closest('[data-pmdel]'); if (dl) { pmDelete(dl.dataset.pmdel); return; }
+        const mc = e.target.closest('[data-pmcause]'); if (mc) { pmManualCause = mc.dataset.pmcause; renderPmManualCauses(); return; }
+      });
+    }
 
     /* ── 메모리 토글 · 관리 ── */
     const toggleSwitch = (sw, key, label) => sw.addEventListener('click', () => {
@@ -3086,6 +3543,8 @@
       else if (userMsg) { e.preventDefault(); openUserMenu(userMsg.dataset.id); }
     });
     messagesEl.addEventListener('click', (e) => {
+      const op = e.target.closest('[data-openpm]');
+      if (op) { openPmSheet(); return; }
       const rt = e.target.closest('[data-retry]');
       if (rt) { retryAssistant(rt.dataset.retry); return; }
       const cp = e.target.closest('[data-copy]');
@@ -3311,7 +3770,7 @@
       state: () => ({
         settings: settings, chats: chats, currentId: currentId, projects: projects, memories: memories, pendingProjectId: pendingProjectId, drawerProjectId: drawerProjectId,
         pending: pendingImages.map(p => ({ id: p.id, width: p.width, height: p.height })), pendingFiles: pendingFiles.map(f => ({ id: f.id, name: f.name, size: f.size, text: f.text, truncated: !!f.truncated })),
-        editingMsgId: editingMsgId, draft: readDraft(), tempMode: tempMode,
+        editingMsgId: editingMsgId, draft: readDraft(), tempMode: tempMode, postmortems: postmortems, pmMode: pmMode,
       }),
       apiEffort: apiEffort,
       priceFor: priceFor,
@@ -3323,6 +3782,8 @@
       promptModes: PROMPT_MODES,
       processPhoto: processPhoto,
       normalizeBase: normalizeBase,
+      parsePostmortem: parsePostmortem,
+      setTimeouts: (c, i) => { if (c) connectTimeoutMs = c; if (i) streamIdleTimeoutMs = i; return { connectTimeoutMs: connectTimeoutMs, streamIdleTimeoutMs: streamIdleTimeoutMs }; },
     };
   }
 
